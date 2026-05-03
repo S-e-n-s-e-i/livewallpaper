@@ -1,0 +1,7 @@
+<Solution>
+  <Configurations>
+    <Platform Name="x64" />
+    <Platform Name="x86" />
+  </Configurations>
+  <Project Path="livewallpaper/livewallpaper.vcxproj" Id="e3d5c294-26de-4c7d-b604-cecdb7cbddd9" />
+</Solution>
