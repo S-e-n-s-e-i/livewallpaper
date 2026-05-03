@@ -16,6 +16,8 @@ using namespace Windows::UI::Composition;
 
 LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
     switch (uMsg) {
+    case WM_ERASEBKGND:
+        return 1;
     case WM_DESTROY:
         PostQuitMessage(0);
         return 0;
@@ -23,15 +25,19 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
     return DefWindowProcW(hwnd, uMsg, wParam, lParam);
 }
 
-int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine, int nCmdShow) {
+int WINAPI WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPSTR lpCmdLine, _In_ int nCmdShow) {
     try {
-        // 0. THE DPI OVERRIDE (Fixes the 2/3 screen and low quality video!)
-        // This forces Windows to give us raw 1080p pixels instead of scaled "zoomed" pixels.
+        // 1. Force raw physical pixels (DPI Bypass)
         HMODULE hUser32 = LoadLibraryW(L"user32.dll");
-        typedef BOOL(WINAPI* SetProcessDpiAwarenessContextProc)(DPI_AWARENESS_CONTEXT);
-        SetProcessDpiAwarenessContextProc setDpiCtx = (SetProcessDpiAwarenessContextProc)GetProcAddress(hUser32, "SetProcessDpiAwarenessContext");
-        if (setDpiCtx) setDpiCtx(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        else SetProcessDPIAware();
+        if (hUser32) {
+            typedef BOOL(WINAPI* SetProcessDpiAwarenessContextProc)(DPI_AWARENESS_CONTEXT);
+            auto setDpiCtx = (SetProcessDpiAwarenessContextProc)GetProcAddress(hUser32, "SetProcessDpiAwarenessContext");
+            if (setDpiCtx) setDpiCtx(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            else SetProcessDPIAware();
+        }
+        else {
+            SetProcessDPIAware();
+        }
 
         init_apartment(apartment_type::single_threaded);
 
@@ -45,10 +51,10 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
         wc.lpszClassName = L"ModernVideoWallpaperClass";
         RegisterClassExW(&wc);
 
-        // Because of Step 0, these variables will now hold your TRUE physical resolution (e.g. 1920 and 1080)
         int screenWidth = GetSystemMetrics(SM_CXSCREEN);
         int screenHeight = GetSystemMetrics(SM_CYSCREEN);
 
+        // 2. Wake up the Desktop Canvas
         HWND progman = FindWindowW(L"Progman", L"Program Manager");
         SendMessageTimeoutW(progman, 0x052C, 0, 0, SMTO_NORMAL, 1000, nullptr);
 
@@ -60,26 +66,30 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
             return -1;
         }
 
+        // 3. Create the Pure Hardware Portal
         HWND myWindow = CreateWindowExW(
-            WS_EX_LAYERED, L"ModernVideoWallpaperClass", L"Video Engine",
+            WS_EX_NOREDIRECTIONBITMAP, L"ModernVideoWallpaperClass", L"Video Engine",
             WS_POPUP | WS_VISIBLE | WS_CLIPSIBLINGS,
             0, 0, screenWidth, screenHeight,
             nullptr, nullptr, hInstance, nullptr
         );
 
-        SetLayeredWindowAttributes(myWindow, 0, 255, LWA_ALPHA);
-
         Compositor compositor;
         auto interop = compositor.as<ABI::Windows::UI::Composition::Desktop::ICompositorDesktopInterop>();
         winrt::Windows::UI::Composition::Desktop::DesktopWindowTarget target{ nullptr };
-
-        check_hresult(interop->CreateDesktopWindowTarget(myWindow, true, reinterpret_cast<ABI::Windows::UI::Composition::Desktop::IDesktopWindowTarget**>(put_abi(target))));
+        interop->CreateDesktopWindowTarget(myWindow, true, reinterpret_cast<ABI::Windows::UI::Composition::Desktop::IDesktopWindowTarget**>(put_abi(target)));
 
         MediaPlayer player;
         player.IsLoopingEnabled(true);
+        player.CommandManager().IsEnabled(false);
 
-        Uri videoUri(L"file:///C:/Users/maala/Downloads/vegeta.mp4");
+        // Put your glorious 1080p Batman file back in!
+        Uri videoUri(L"file:///C:/Users/maala/Downloads/batman.mp4");
         player.Source(MediaSource::CreateFromUri(videoUri));
+
+        // --- THE FINAL BOSS FIX ---
+        // Force the hardware decoder to render at native 1080p instead of the 640x480 default!
+        player.SetSurfaceSize({ (float)screenWidth, (float)screenHeight });
 
         auto surface = player.GetSurface(compositor);
         auto brush = compositor.CreateSurfaceBrush(surface.CompositionSurface());
@@ -92,8 +102,9 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
         target.Root(visual);
         player.Play();
 
+        // 4. The Z-Order Injection
+        SetWindowLongW(myWindow, GWL_STYLE, WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN);
         SetParent(myWindow, progman);
-        SetWindowLongW(myWindow, GWL_STYLE, WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS);
         SetWindowPos(myWindow, shellView, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
         if (workerW != nullptr) {
             SetWindowPos(workerW, myWindow, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
