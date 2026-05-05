@@ -31,4 +31,24 @@ class WallpaperController {
       print('Critical Exception: $e');
     }
   }
+  static Future<void> saveWallpaperChoice(String videoPath) async {
+    try {
+      // 1. Get the current user's Documents folder dynamically
+      final envPath = Platform.environment['USERPROFILE'];
+      if (envPath == null) return;
+      
+      final configPath = '$envPath\\Documents\\engine_config.txt';
+      final file = File(configPath);
+      
+      // 2. Write the raw file path to the text document
+      await file.writeAsString(videoPath);
+      print('Saved persistence file: $configPath');
+      
+      // 3. Send the command to the live engine via our existing pipeline
+      await sendCommand('CHANGE|file:///$videoPath');
+      
+    } catch (e) {
+      print('Failed to save config: $e');
+    }
+  }
 }

@@ -63,13 +63,16 @@ class DashboardScreen extends StatelessWidget {
             // CHANGE WALLPAPER TEST BUTTON
             OutlinedButton.icon(
               onPressed: () {
-                // WARNING: Change this path to a real video on your PC!
+                // WARNING: Make sure this is a real video path!
                 String testVideoPath = r'C:\Users\maala\Downloads\wallpapers\hulk.mp4';
-                WallpaperController.sendCommand('CHANGE|file:///$testVideoPath');
+                
+                // MAKE SURE IT CALLS THIS:
+                WallpaperController.saveWallpaperChoice(testVideoPath);
               },
               icon: const Icon(Icons.swap_calls),
               label: const Text('Test Video Swap'),
             ),
+            
           ],
         ),
       ),

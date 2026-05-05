@@ -9,6 +9,7 @@
 #include <DispatcherQueue.h>
 #include <thread>
 #include <string>
+#include <fstream>
 
 // --- GLOBAL VARIABLES ---
 winrt::Windows::Media::Playback::MediaPlayer* g_player = nullptr;
@@ -138,6 +139,38 @@ void PipeServerThread() {
     }
 }
 
+// --- READ SAVED WALLPAPER CONFIG ---
+std::wstring GetSavedWallpaperPath() {
+    // 1. Find the Documents folder
+    char* userProfile;
+    size_t len;
+    _dupenv_s(&userProfile, &len, "USERPROFILE");
+    if (!userProfile) return L"file:///C:/Users/maala/Downloads/wallpapers/batman.mp4"; // Default fallback!
+
+    std::string configPath = std::string(userProfile) + "\\Documents\\engine_config.txt";
+    free(userProfile);
+
+    // 2. Open the text file and read the path
+    std::ifstream configFile(configPath);
+    if (configFile.is_open()) {
+        std::string savedPath;
+        std::getline(configFile, savedPath);
+        configFile.close();
+
+        if (!savedPath.empty()) {
+            // Translate the string to Windows Wide-Text (UTF-16)
+            int size_needed = MultiByteToWideChar(CP_UTF8, 0, &savedPath[0], (int)savedPath.size(), NULL, 0);
+            std::wstring wPath(size_needed, 0);
+            MultiByteToWideChar(CP_UTF8, 0, &savedPath[0], (int)savedPath.size(), &wPath[0], size_needed);
+
+            return L"file:///" + wPath;
+        }
+    }
+
+    // 3. If no file exists, return your default Yuta wallpaper
+    return L"file:///C:/Users/maala/Downloads/wallpapers/batman.mp4";
+}
+
 int WINAPI WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPSTR lpCmdLine, _In_ int nCmdShow) {
     try {
         // 1. Force raw physical pixels (DPI Bypass)
@@ -196,8 +229,9 @@ int WINAPI WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _
         player.IsLoopingEnabled(true);
         player.CommandManager().IsEnabled(false);
 
-        // Put your glorious 1080p Batman file back in!
-        Uri videoUri(L"file:///C:/Users/maala/Downloads/wallpapers/batman.mp4");
+        // Replace it with our new persistence reader:
+        std::wstring savedUriString = GetSavedWallpaperPath();
+        Uri videoUri(savedUriString);
         player.Source(MediaSource::CreateFromUri(videoUri));
 
         // --- THE FINAL BOSS FIX ---
