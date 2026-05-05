@@ -8,6 +8,11 @@
 #include <windows.ui.composition.interop.h>
 #include <DispatcherQueue.h>
 
+// --- GLOBAL VARIABLES  for resource monitor ---
+winrt::Windows::Media::Playback::MediaPlayer* g_player = nullptr;
+bool g_isPaused = false; // Tracks the engine's sleep state
+
+
 using namespace winrt;
 using namespace Windows::Foundation;
 using namespace Windows::Media::Core;
@@ -23,6 +28,53 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
         return 0;
     }
     return DefWindowProcW(hwnd, uMsg, wParam, lParam);
+}
+
+// --- THE SMART RESOURCE MONITOR ---
+// --- THE SMART RESOURCE MONITOR (HEARTBEAT TIMER) ---
+VOID CALLBACK ResourceMonitorTimer(HWND hwnd, UINT uMsg, UINT_PTR idEvent, DWORD dwTime) {
+    if (g_player == nullptr) return;
+
+    // 1. Exactly what window is the user looking at right this millisecond?
+    HWND fgWindow = GetForegroundWindow();
+    if (!fgWindow) return;
+
+    wchar_t className[256];
+    GetClassNameW(fgWindow, className, 256);
+
+    // 2. Are they looking at the Desktop?
+    if (wcscmp(className, L"Progman") == 0 || wcscmp(className, L"WorkerW") == 0) {
+        if (g_isPaused) {
+            g_player->Play();
+            g_isPaused = false;
+       
+        }
+        return;
+    }
+
+    // 3. Measure the window
+    RECT rect;
+    if (GetWindowRect(fgWindow, &rect)) {
+        int width = rect.right - rect.left;
+        int height = rect.bottom - rect.top;
+
+        int screenWidth = GetSystemMetrics(SM_CXSCREEN);
+        int screenHeight = GetSystemMetrics(SM_CYSCREEN);
+
+        // 4. THE KILL SWITCH: If the window covers the whole screen, Pause!
+        if (width >= screenWidth && height >= screenHeight/2) {
+            if (!g_isPaused) {
+                g_player->Pause();
+                g_isPaused = true;
+            }
+        }
+        else {
+            if (g_isPaused) {
+                g_player->Play();
+                g_isPaused = false;
+            }
+        }
+    }
 }
 
 int WINAPI WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPSTR lpCmdLine, _In_ int nCmdShow) {
@@ -84,7 +136,7 @@ int WINAPI WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _
         player.CommandManager().IsEnabled(false);
 
         // Put your glorious 1080p Batman file back in!
-        Uri videoUri(L"file:///C:/Users/maala/Downloads/batman.mp4");
+        Uri videoUri(L"file:///C:/Users/maala/Downloads/wallpapers/batman.mp4");
         player.Source(MediaSource::CreateFromUri(videoUri));
 
         // --- THE FINAL BOSS FIX ---
@@ -102,6 +154,18 @@ int WINAPI WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _
         target.Root(visual);
         player.Play();
 
+        // --- ACTIVATE SMART RESOURCE MONITOR ---
+        g_player = &player;
+
+        // Create a Heartbeat that checks the screen every 500 milliseconds
+        SetTimer(NULL, 1, 500, (TIMERPROC)ResourceMonitorTimer);
+
+        // 4. The Z-Order Injection (SetParent, SetWindowPos, etc...)
+
+        // --- ACTIVATE SMART RESOURCE MONITOR ---
+        g_player = &player; // Give the global pointer access to our video player
+
+   
         // 4. The Z-Order Injection
         SetWindowLongW(myWindow, GWL_STYLE, WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN);
         SetParent(myWindow, progman);
