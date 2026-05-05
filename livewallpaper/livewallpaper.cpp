@@ -7,10 +7,13 @@
 #include <winrt/Windows.Media.Playback.h>
 #include <windows.ui.composition.interop.h>
 #include <DispatcherQueue.h>
+#include <thread>
+#include <string>
 
-// --- GLOBAL VARIABLES  for resource monitor ---
+// --- GLOBAL VARIABLES ---
 winrt::Windows::Media::Playback::MediaPlayer* g_player = nullptr;
-bool g_isPaused = false; // Tracks the engine's sleep state
+bool g_isPaused = false; // Tracks the automatic sleep state
+bool g_isManuallyPaused = false; // Tracks the Flutter override lock!
 
 
 using namespace winrt;
@@ -30,10 +33,13 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
     return DefWindowProcW(hwnd, uMsg, wParam, lParam);
 }
 
-// --- THE SMART RESOURCE MONITOR ---
+
 // --- THE SMART RESOURCE MONITOR (HEARTBEAT TIMER) ---
 VOID CALLBACK ResourceMonitorTimer(HWND hwnd, UINT uMsg, UINT_PTR idEvent, DWORD dwTime) {
     if (g_player == nullptr) return;
+
+    // THE FIX: If the user manually paused via Flutter, the timer goes to sleep!
+    if (g_isManuallyPaused) return;
 
     // 1. Exactly what window is the user looking at right this millisecond?
     HWND fgWindow = GetForegroundWindow();
@@ -62,7 +68,7 @@ VOID CALLBACK ResourceMonitorTimer(HWND hwnd, UINT uMsg, UINT_PTR idEvent, DWORD
         int screenHeight = GetSystemMetrics(SM_CYSCREEN);
 
         // 4. THE KILL SWITCH: If the window covers the whole screen, Pause!
-        if (width >= screenWidth && height >= screenHeight/2) {
+        if (width >= screenWidth/1.5 && height >= screenHeight/1.5) {
             if (!g_isPaused) {
                 g_player->Pause();
                 g_isPaused = true;
@@ -74,6 +80,61 @@ VOID CALLBACK ResourceMonitorTimer(HWND hwnd, UINT uMsg, UINT_PTR idEvent, DWORD
                 g_isPaused = false;
             }
         }
+    }
+}
+
+// --- THE IPC NAMED PIPE SERVER (BACKGROUND THREAD) ---
+void PipeServerThread() {
+    while (true) {
+        // 1. Create the Named Pipe tunnel in Windows RAM
+        HANDLE hPipe = CreateNamedPipeW(
+            L"\\\\.\\pipe\\WallpaperEnginePipe",
+            PIPE_ACCESS_DUPLEX,
+            PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
+            PIPE_UNLIMITED_INSTANCES,
+            1024, 1024, 0, NULL);
+
+        if (hPipe == INVALID_HANDLE_VALUE) continue;
+
+        // 2. Wait indefinitely for Flutter to connect
+        if (ConnectNamedPipe(hPipe, NULL) != FALSE || GetLastError() == ERROR_PIPE_CONNECTED) {
+            char buffer[1024];
+            DWORD bytesRead;
+
+            // 3. Read the message Flutter sends down the pipe
+            if (ReadFile(hPipe, buffer, sizeof(buffer) - 1, &bytesRead, NULL)) {
+                buffer[bytesRead] = '\0';
+                std::string message(buffer);
+
+                // 4. Parse the command!
+                if (message == "PAUSE" && g_player != nullptr) {
+                    g_isManuallyPaused = true; // ENGAGE THE OVERRIDE LOCK
+                    g_player->Pause();
+                }
+                else if (message == "PLAY" && g_player != nullptr) {
+                    g_isManuallyPaused = false; // RELEASE THE OVERRIDE LOCK
+                    g_player->Play();
+                    g_isPaused = false; // Reset the auto-state
+                }
+                else if (message.rfind("CHANGE|", 0) == 0 && g_player != nullptr) {
+                    // Extract the file path
+                    std::string path = message.substr(7);
+
+                    // Translate standard UTF-8 text into Windows Wide-Text (UTF-16)
+                    int size_needed = MultiByteToWideChar(CP_UTF8, 0, &path[0], (int)path.size(), NULL, 0);
+                    std::wstring wPath(size_needed, 0);
+                    MultiByteToWideChar(CP_UTF8, 0, &path[0], (int)path.size(), &wPath[0], size_needed);
+
+                    // Swap the video!
+                    g_player->Source(MediaSource::CreateFromUri(Uri(wPath)));
+                    g_player->Play();
+                }
+            }
+        }
+
+        // 5. Close the connection and loop back to listen for the next command
+        DisconnectNamedPipe(hPipe);
+        CloseHandle(hPipe);
     }
 }
 
@@ -154,8 +215,12 @@ int WINAPI WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _
         target.Root(visual);
         player.Play();
 
-        // --- ACTIVATE SMART RESOURCE MONITOR ---
         g_player = &player;
+
+        // --- START THE NAMED PIPE SERVER ---
+        std::thread(PipeServerThread).detach();
+
+        // (Your SetTimer and SetParent code goes here...)
 
         // Create a Heartbeat that checks the screen every 500 milliseconds
         SetTimer(NULL, 1, 500, (TIMERPROC)ResourceMonitorTimer);
