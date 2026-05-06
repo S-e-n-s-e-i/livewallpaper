@@ -84,6 +84,31 @@ VOID CALLBACK ResourceMonitorTimer(HWND hwnd, UINT uMsg, UINT_PTR idEvent, DWORD
     }
 }
 
+// --- NATIVE TASKBAR CONTROLLER ---
+void ToggleNativeTaskbar(bool show) {
+    // Find the main taskbar
+    HWND taskbar = FindWindowW(L"Shell_TrayWnd", NULL);
+    if (!taskbar) return;
+
+    if (show) {
+        ShowWindow(taskbar, SW_SHOW);
+    }
+    else {
+        ShowWindow(taskbar, SW_HIDE);
+    }
+
+    // Find the Start Button (sometimes it is a separate window in Win 11)
+    HWND startButton = FindWindowW(L"Button", L"Start");
+    if (startButton) {
+        if (show) {
+            ShowWindow(startButton, SW_SHOW);
+        }
+        else {
+            ShowWindow(startButton, SW_HIDE);
+        }
+    }
+}
+
 // --- THE IPC NAMED PIPE SERVER (BACKGROUND THREAD) ---
 void PipeServerThread() {
     while (true) {
@@ -116,6 +141,13 @@ void PipeServerThread() {
                     g_isManuallyPaused = false; // RELEASE THE OVERRIDE LOCK
                     g_player->Play();
                     g_isPaused = false; // Reset the auto-state
+                }
+                // --- CUSTOM DOCK COMMANDS ---
+                else if (message == "DOCK|ENABLE") {
+                    ToggleNativeTaskbar(false); // Hide the Windows one!
+                }
+                else if (message == "DOCK|DISABLE") {
+                    ToggleNativeTaskbar(true);  // Bring it back!
                 }
                 else if (message.rfind("CHANGE|", 0) == 0 && g_player != nullptr) {
                     // Extract the file path
@@ -283,6 +315,9 @@ int WINAPI WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _
         MessageBoxW(NULL, ex.message().c_str(), L"FATAL WINRT CRASH", MB_ICONERROR);
         return -1;
     }
+
+    // --- CLEANUP BEFORE EXIT ---
+    ToggleNativeTaskbar(true); // Always restore the taskbar when closing!
 
     return 0;
 }

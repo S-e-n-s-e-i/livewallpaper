@@ -1,8 +1,34 @@
 import 'package:flutter/material.dart';
 import 'wallpaper_controller.dart';
 import 'dart:io';
+import 'package:file_picker/file_picker.dart';
+import 'package:window_manager/window_manager.dart';
+import 'tray_controller.dart'; // NEW IMPORT
 
-void main() {
+
+void main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await windowManager.ensureInitialized();
+
+  WindowOptions windowOptions = const WindowOptions(
+    size: Size(800, 600),
+    center: true,
+    backgroundColor: Colors.transparent,
+    skipTaskbar: false,
+    titleBarStyle: TitleBarStyle.normal,
+  );
+
+  windowManager.waitUntilReadyToShow(windowOptions, () async {
+    await windowManager.show();
+    await windowManager.focus();
+    
+    // NEW: Tell Windows we will manually handle the Close button
+    await windowManager.setPreventClose(true); 
+  });
+
+  // NEW: Boot up the System Tray Icon
+  await AppTrayController().initSystemTray();
+
   runApp(const WallpaperApp());
 }
 
@@ -26,14 +52,37 @@ class DashboardScreen extends StatefulWidget {
   State<DashboardScreen> createState() => _DashboardScreenState();
 }
 
-class _DashboardScreenState extends State<DashboardScreen> {
+class _DashboardScreenState extends State<DashboardScreen> with WindowListener {
   List<File> _videoFiles = [];
   String _galleryPath = '';
 
   @override
   void initState() {
     super.initState();
+    windowManager.addListener(this); // Listen for window events
     _scanForWallpapers();
+  }
+  @override
+  void dispose() {
+    windowManager.removeListener(this); // Clean up
+    super.dispose();
+  }
+  // --- THE STEALTH MODE INTERCEPTOR ---
+  // --- THE STEALTH MODE INTERCEPTOR & MEMORY FLUSH ---
+  @override
+  void onWindowClose() async {
+    bool isPreventClose = await windowManager.isPreventClose();
+    if (isPreventClose) {
+      // 1. Hide the UI window
+      await windowManager.hide();
+      
+      // 2. RUTHLESS MEMORY FLUSH
+      // This forces Flutter to delete all cached images, thumbnails, and UI canvases from RAM.
+      PaintingBinding.instance.imageCache.clear();
+      PaintingBinding.instance.imageCache.clearLiveImages();
+      
+      print("System Tray: UI Hidden and Memory Cache flushed.");
+    }
   }
 
   // --- THE AUTO-SCANNER ---
@@ -68,11 +117,40 @@ class _DashboardScreenState extends State<DashboardScreen> {
       _videoFiles = mp4s;
     });
   }
+  // --- THE IMPORT PIPELINE ---
+  Future<void> _importNewWallpaper() async {
+    // 1. Open the native Windows file picker (only allow MP4s)
+    FilePickerResult? result = await FilePicker.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: ['mp4'],
+    );
+
+    if (result != null && result.files.single.path != null) {
+      // 2. Get the file the user selected
+      File sourceFile = File(result.files.single.path!);
+      String fileName = result.files.single.name;
+
+      // 3. Define the destination in our LiveWallpapers folder
+      String destinationPath = '$_galleryPath\\$fileName';
+
+      // 4. Copy the file!
+      try {
+        await sourceFile.copy(destinationPath);
+        print('Successfully imported: $fileName');
+        
+        // 5. Instantly refresh the UI to show the new video
+        _scanForWallpapers();
+      } catch (e) {
+        print('Error copying file: $e');
+      }
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
+        
         title: const Text('Live Wallpaper Engine'),
         centerTitle: true,
         actions: [
@@ -84,6 +162,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
         ],
       ),
       body: Column(
+        
         children: [
           // --- THE TOP CONTROL BAR ---
           Container(
@@ -113,6 +192,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 : _buildGalleryGrid(),
           ),
         ],
+      ),
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: _importNewWallpaper,
+        icon: const Icon(Icons.add),
+        label: const Text('Add Wallpaper'),
+        backgroundColor: Colors.blueAccent,
       ),
     );
   }
