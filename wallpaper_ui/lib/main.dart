@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:window_manager/window_manager.dart';
 import 'tray_controller.dart'; // NEW IMPORT
+import 'dart:async'; // NEW IMPORT FOR THE RADAR LOOP
 
 
 void main() async {
@@ -59,6 +60,45 @@ class _DashboardScreenState extends State<DashboardScreen> with WindowListener {
   // --- THE SHAPE-SHIFTER STATE ---
   bool _isDockMode = false;
   List<AppWindow> _openApps = [];
+  Timer? _radarTimer; // NEW: The Live Radar Loop
+
+  void _startRadarLoop() async {
+    final apps = await WallpaperController.getOpenApps();
+    if (mounted) setState(() => _openApps = apps);
+
+    _radarTimer = Timer.periodic(const Duration(milliseconds: 1500), (timer) async {
+      final updatedApps = await WallpaperController.getOpenApps();
+      
+      if (mounted) {
+        // --- THE UI OPTIMIZATION (DIFF CHECK) ---
+        bool uiNeedsRedraw = false;
+        
+        // 1. Did the total number of apps change?
+        if (_openApps.length != updatedApps.length) {
+          uiNeedsRedraw = true;
+        } else {
+          // 2. Are the apps exactly the same, in the exact same order?
+          for (int i = 0; i < _openApps.length; i++) {
+            if (_openApps[i].id != updatedApps[i].id) {
+              uiNeedsRedraw = true;
+              break;
+            }
+          }
+        }
+
+        // 3. ONLY trigger the GPU if the layout actually changed!
+        if (uiNeedsRedraw) {
+          setState(() => _openApps = updatedApps);
+        }
+      }
+    });
+  }
+  void _stopRadarLoop() {
+    _radarTimer?.cancel();
+    _radarTimer = null;
+    setState(() => _openApps = []); // Clear the UI
+  }
+
   @override
   void initState() {
     super.initState();
@@ -68,6 +108,8 @@ class _DashboardScreenState extends State<DashboardScreen> with WindowListener {
 
   @override
   void dispose() {
+    _radarTimer?.cancel(); // Kill the timer on exit
+    _stopRadarLoop(); // Ensure the radar loop is stopped
     windowManager.removeListener(this);
     super.dispose();
   }
@@ -81,20 +123,15 @@ class _DashboardScreenState extends State<DashboardScreen> with WindowListener {
       await WallpaperController.sendCommand('DOCK|ENABLE');
       await WallpaperController.sendCommand('MORPH|TASKBAR');
       
-      // NEW: FIRE THE RADAR!
-      final apps = await WallpaperController.getOpenApps();
-      setState(() {
-        _openApps = apps;
-      });
+      // FIRE UP THE LIVE FEED!
+      _startRadarLoop();
 
     } else {
       await WallpaperController.sendCommand('MORPH|GALLERY');
       await WallpaperController.sendCommand('DOCK|DISABLE');
       
-      // Clear the radar when going back to gallery mode
-      setState(() {
-        _openApps = [];
-      });
+      // KILL THE LIVE FEED!
+      _stopRadarLoop();
     }
   }
   // --- THE STEALTH MODE INTERCEPTOR ---

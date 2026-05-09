@@ -10,14 +10,18 @@
 #include <thread>
 #include <string>
 #include <fstream>
+#include <shellapi.h>
+#include <set>
 #include <dwmapi.h>
 #pragma comment(lib, "dwmapi.lib")// for removing unwanted icons from taskbar
+#pragma comment(lib, "shell32.lib")
 #include <vector>
 //gdi++ for encoding hicon to png
 #include <gdiplus.h>
 #pragma comment(lib, "gdiplus.lib")
 using namespace Gdiplus;
 ULONG_PTR gdiplusToken;
+
 
 // --- UNDOCUMENTED WINDOWS API STRUCTURES ---
 enum WINDOWCOMPOSITIONATTRIB {
@@ -121,27 +125,35 @@ VOID CALLBACK ResourceMonitorTimer(HWND hwnd, UINT uMsg, UINT_PTR idEvent, DWORD
 }
 
 // --- NATIVE TASKBAR CONTROLLER ---
+// --- UPGRADED NATIVE TASKBAR CONTROLLER (WORK AREA FIX) ---
 void ToggleNativeTaskbar(bool show) {
-    // Find the main taskbar
     HWND taskbar = FindWindowW(L"Shell_TrayWnd", NULL);
+    HWND startButton = FindWindowW(L"Button", L"Start");
+
     if (!taskbar) return;
 
+    // We must use APPBARDATA to command the Windows Shell directly
+    APPBARDATA abd;
+    abd.cbSize = sizeof(APPBARDATA);
+    abd.hWnd = taskbar;
+
     if (show) {
+        // 1. Tell Windows to reserve the space at the bottom again
+        abd.lParam = ABS_ALWAYSONTOP;
+        SHAppBarMessage(ABM_SETSTATE, &abd);
+
+        // 2. Make the native taskbar visible
         ShowWindow(taskbar, SW_SHOW);
+        if (startButton) ShowWindow(startButton, SW_SHOW);
     }
     else {
-        ShowWindow(taskbar, SW_HIDE);
-    }
+        // 1. Tell Windows to free up the space! (Forces Work Area recalculation)
+        abd.lParam = ABS_AUTOHIDE;
+        SHAppBarMessage(ABM_SETSTATE, &abd);
 
-    // Find the Start Button (sometimes it is a separate window in Win 11)
-    HWND startButton = FindWindowW(L"Button", L"Start");
-    if (startButton) {
-        if (show) {
-            ShowWindow(startButton, SW_SHOW);
-        }
-        else {
-            ShowWindow(startButton, SW_HIDE);
-        }
+        // 2. Hide the taskbar completely so we don't see the 2-pixel auto-hide trigger line
+        ShowWindow(taskbar, SW_HIDE);
+        if (startButton) ShowWindow(startButton, SW_HIDE);
     }
 }
 
@@ -239,9 +251,11 @@ BOOL CALLBACK EnumWindowsProc(HWND hwnd, LPARAM lParam) {
 int GetEncoderClsid(const WCHAR* format, CLSID* pClsid) {
     UINT num = 0; UINT size = 0;
     GetImageEncodersSize(&num, &size);
-    if (size == 0) return -1;
+    if (size == 0 || num == 0 || size < (num * sizeof(ImageCodecInfo))) return -1;
+
     ImageCodecInfo* pImageCodecInfo = (ImageCodecInfo*)(malloc(size));
     if (pImageCodecInfo == NULL) return -1;
+
     GetImageEncoders(num, size, pImageCodecInfo);
     for (UINT j = 0; j < num; ++j) {
         if (wcscmp(pImageCodecInfo[j].MimeType, format) == 0) {
@@ -280,9 +294,19 @@ std::string SaveIconAsPng(HWND hwnd, std::string folderPath) {
 }
 
 // 4. The JSON Builder
+// Global caches to prevent unnecessary CPU/Disk usage
+std::set<HWND> g_cachedIcons;
+size_t g_lastAppCount = 0;
+std::string g_lastJson = "";
+
 void ScanAppsAndSaveJson() {
     g_openApps.clear();
     EnumWindows(EnumWindowsProc, 0);
+
+    // OPTIMIZATION 1: If the exact same number of apps are open, and the JSON hasn't changed, do nothing!
+    // (This stops the SSD from being overwritten every 1.5 seconds)
+    bool layoutChanged = (g_openApps.size() != g_lastAppCount);
+    g_lastAppCount = g_openApps.size();
 
     char* userProfile;
     size_t len;
@@ -291,14 +315,20 @@ void ScanAppsAndSaveJson() {
 
     std::string baseDir = std::string(userProfile) + "\\Documents";
     std::string iconDir = baseDir + "\\RadarIcons";
-    CreateDirectoryA(iconDir.c_str(), NULL); // Ensure the folder exists
+    CreateDirectoryA(iconDir.c_str(), NULL);
 
     std::string json = "[";
     for (size_t i = 0; i < g_openApps.size(); ++i) {
-        // --- EXTRACTION ---
-        std::string iconPath = SaveIconAsPng(g_openApps[i].hwnd, iconDir);
+        HWND currentHwnd = g_openApps[i].hwnd;
+        std::string iconPath = iconDir + "\\" + std::to_string((uintptr_t)currentHwnd) + ".png";
 
-        // Clean paths for JSON (C:\Users\... to C:/Users/...)
+        // OPTIMIZATION 2: Only encode and save the PNG if we have NEVER seen this window before!
+        if (g_cachedIcons.find(currentHwnd) == g_cachedIcons.end()) {
+            SaveIconAsPng(currentHwnd, iconDir);
+            g_cachedIcons.insert(currentHwnd); // Remember it so we never encode it again
+            layoutChanged = true; // Force a JSON update so Flutter knows about the new icon
+        }
+
         for (auto& c : iconPath) if (c == '\\') c = '/';
 
         std::wstring wtitle = g_openApps[i].title;
@@ -307,7 +337,7 @@ void ScanAppsAndSaveJson() {
         WideCharToMultiByte(CP_UTF8, 0, &wtitle[0], -1, &title[0], size, NULL, NULL);
         title.pop_back();
 
-        json += "{\"id\": " + std::to_string((uintptr_t)g_openApps[i].hwnd) +
+        json += "{\"id\": " + std::to_string((uintptr_t)currentHwnd) +
             ", \"title\": \"" + title +
             "\", \"iconPath\": \"" + iconPath + "\"}";
 
@@ -315,10 +345,15 @@ void ScanAppsAndSaveJson() {
     }
     json += "]";
 
-    std::string path = baseDir + "\\radar_apps.json";
-    std::ofstream outFile(path);
-    outFile << json;
-    outFile.close();
+    // OPTIMIZATION 3: Only write to the physical SSD if the data actually changed!
+    if (layoutChanged || json != g_lastJson) {
+        std::string path = baseDir + "\\radar_apps.json";
+        std::ofstream outFile(path);
+        outFile << json;
+        outFile.close();
+        g_lastJson = json;
+    }
+
     free(userProfile);
 }
 
