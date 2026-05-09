@@ -315,6 +315,40 @@ std::set<HWND> g_cachedIcons;
 size_t g_lastAppCount = 0;
 std::string g_lastJson = "";
 
+// --- FULLSCREEN DETECTOR ---
+// --- UPGRADED FULLSCREEN DETECTOR ---
+// Intelligently checks Window Styles to separate Maximized apps from True Fullscreen apps
+bool IsForegroundFullscreen() {
+    HWND fgHwnd = GetForegroundWindow();
+    if (!fgHwnd || fgHwnd == GetDesktopWindow() || fgHwnd == GetShellWindow()) {
+        return false;
+    }
+
+    // 1. THE FIX: Look at the Window's DNA
+    LONG style = GetWindowLong(fgHwnd, GWL_STYLE);
+
+    // 2. If the window still has a Title Bar (WS_CAPTION), it is just Maximized. Do NOT hide the dock!
+    if (style & WS_CAPTION) {
+        return false;
+    }
+
+    // 3. If it has no Title Bar, check if its dimensions actually cover the whole screen
+    RECT rcApp;
+    GetWindowRect(fgHwnd, &rcApp);
+
+    HMONITOR hMonitor = MonitorFromWindow(fgHwnd, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi = { sizeof(mi) };
+    if (GetMonitorInfo(hMonitor, &mi)) {
+        if (rcApp.left <= mi.rcMonitor.left &&
+            rcApp.top <= mi.rcMonitor.top &&
+            rcApp.right >= mi.rcMonitor.right &&
+            rcApp.bottom >= mi.rcMonitor.bottom) {
+            return true; // True Borderless Fullscreen!
+        }
+    }
+    return false;
+}
+
 void ScanAppsAndSaveJson() {
     g_openApps.clear();
     EnumWindows(EnumWindowsProc, 0);
@@ -361,13 +395,18 @@ void ScanAppsAndSaveJson() {
     }
     json += "]";
 
+    // Add the fullscreen state as a master wrapper around your apps array
+    bool isFs = IsForegroundFullscreen();
+    std::string finalJson = "{ \"isFullscreen\": " + std::string(isFs ? "true" : "false") +
+        ", \"apps\": " + json + " }";
+
     // OPTIMIZATION 3: Only write to the physical SSD if the data actually changed!
-    if (layoutChanged || json != g_lastJson) {
+    if (layoutChanged || finalJson != g_lastJson) {
         std::string path = baseDir + "\\radar_apps.json";
         std::ofstream outFile(path);
-        outFile << json;
+        outFile << finalJson; // Write the new wrapped JSON
         outFile.close();
-        g_lastJson = json;
+        g_lastJson = finalJson;
     }
 
     free(userProfile);

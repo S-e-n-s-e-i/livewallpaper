@@ -32,6 +32,7 @@ class WallpaperController {
       print('Critical Exception: $e');
     }
   }
+
   static Future<void> saveWallpaperChoice(String videoPath) async {
     try {
       // 1. Get the current user's Documents folder dynamically
@@ -53,7 +54,8 @@ class WallpaperController {
     }
   }
   
-  static Future<List<AppWindow>> getOpenApps() async {
+  // --- UPGRADED: Now returns a Map containing both Fullscreen State and the App List ---
+  static Future<Map<String, dynamic>> getRadarData() async {
     try {
       // 1. Tell C++ to scan the OS and write the file
       await sendCommand('GET_APPS');
@@ -64,30 +66,47 @@ class WallpaperController {
       // 3. Find the file
       Map<String, String> envVars = Platform.environment;
       String? userProfile = envVars['USERPROFILE'];
-      if (userProfile == null) return [];
+      if (userProfile == null) return {'isFullscreen': false, 'apps': <AppWindow>[]};
 
       String radarPath = '$userProfile\\Documents\\radar_apps.json';
       File radarFile = File(radarPath);
 
-      // 4. If the file exists, read it and parse the JSON!
+      // 4. If the file exists, read it and parse the new JSON Map!
       if (await radarFile.exists()) {
         String jsonString = await radarFile.readAsString();
-        List<dynamic> jsonList = jsonDecode(jsonString);
-        return jsonList.map((json) => AppWindow.fromJson(json)).toList();
+        
+        // Decode as a Map instead of a List
+        Map<String, dynamic> decoded = jsonDecode(jsonString); 
+        
+        bool isFs = decoded['isFullscreen'] ?? false;
+        List<dynamic> appList = decoded['apps'] ?? [];
+        
+        List<AppWindow> apps = appList.map((data) => AppWindow.fromJson(data)).toList();
+        
+        return {'isFullscreen': isFs, 'apps': apps};
       }
     } catch (e) {
       print('Radar Error: $e');
     }
-    return [];
+    // Safe fallback if something goes wrong
+    return {'isFullscreen': false, 'apps': <AppWindow>[]}; 
   }
 }
+
 class AppWindow {
   final int id;
   final String title;
-  final String cleanTitle; // NEW: The pretty name!
+  final String cleanTitle; 
   final String iconPath; 
+  final String exePath; // NEW: The physical file path for pinning
 
-  AppWindow({required this.id, required this.title, required this.cleanTitle, required this.iconPath});
+  AppWindow({
+    required this.id, 
+    required this.title, 
+    required this.cleanTitle, 
+    required this.iconPath,
+    required this.exePath, // NEW
+  });
 
   factory AppWindow.fromJson(Map<String, dynamic> json) {
     String rawTitle = json['title'];
@@ -103,8 +122,9 @@ class AppWindow {
     return AppWindow(
       id: json['id'],
       title: rawTitle,
-      cleanTitle: prettyTitle, // Save the cleaned up version
+      cleanTitle: prettyTitle, 
       iconPath: json['iconPath'] ?? '',
+      exePath: json['exePath'] ?? '', // Safely catch the new executable path
     );
   }
 }

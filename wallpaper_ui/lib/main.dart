@@ -63,22 +63,38 @@ class _DashboardScreenState extends State<DashboardScreen> with WindowListener {
   Timer? _radarTimer; // NEW: The Live Radar Loop
   int? _hoveredIndex; // Tracks the macOS hover effect
 
+  bool _hideForFullscreen = false; // --- NEW: Tracks the auto-hide state ---
+  bool _isMinimized = false; // --- NEW: Tracks the explicit mini-pill state ---
+
   void _startRadarLoop() async {
-    final apps = await WallpaperController.getOpenApps();
-    if (mounted) setState(() => _openApps = apps);
+    final radarData = await WallpaperController.getRadarData();
+    
+    if (mounted) {
+      setState(() {
+        _hideForFullscreen = radarData['isFullscreen'];
+        _openApps = radarData['apps'];
+      });
+    }
 
     _radarTimer = Timer.periodic(const Duration(milliseconds: 1500), (timer) async {
-      final updatedApps = await WallpaperController.getOpenApps();
+      final updatedData = await WallpaperController.getRadarData();
+      final bool updatedFullscreen = updatedData['isFullscreen'];
+      final List<AppWindow> updatedApps = updatedData['apps'];
       
       if (mounted) {
         // --- THE UI OPTIMIZATION (DIFF CHECK) ---
         bool uiNeedsRedraw = false;
         
-        // 1. Did the total number of apps change?
-        if (_openApps.length != updatedApps.length) {
+        // 1. Did the user enter or exit a fullscreen app?
+        if (_hideForFullscreen != updatedFullscreen) {
           uiNeedsRedraw = true;
-        } else {
-          // 2. Are the apps exactly the same, in the exact same order?
+        }
+
+        // 2. Did the total number of apps change?
+        if (!uiNeedsRedraw && _openApps.length != updatedApps.length) {
+          uiNeedsRedraw = true;
+        } else if (!uiNeedsRedraw) {
+          // 3. Are the apps exactly the same, in the exact same order?
           for (int i = 0; i < _openApps.length; i++) {
             if (_openApps[i].id != updatedApps[i].id) {
               uiNeedsRedraw = true;
@@ -87,24 +103,24 @@ class _DashboardScreenState extends State<DashboardScreen> with WindowListener {
           }
         }
 
-        // 3. ONLY trigger the GPU if the layout actually changed!
+        // ONLY trigger the GPU if the layout or fullscreen state actually changed!
         if (uiNeedsRedraw) {
-          setState(() => _openApps = updatedApps);
+          setState(() {
+            _hideForFullscreen = updatedFullscreen;
+            _openApps = updatedApps;
+          });
         }
       }
     });
   }
+
   void _stopRadarLoop() {
     _radarTimer?.cancel();
     _radarTimer = null;
-    setState(() => _openApps = []); // Clear the UI
-  }
-
-  @override
-  void initState() {
-    super.initState();
-    windowManager.addListener(this);
-    _scanForWallpapers();
+    setState(() {
+      _openApps = []; // Clear the UI
+      _hideForFullscreen = false; // Reset hide state
+    }); 
   }
 
   @override
@@ -136,15 +152,91 @@ class _DashboardScreenState extends State<DashboardScreen> with WindowListener {
     }
   }
   // --- THE STEALTH MODE INTERCEPTOR ---
+  Process? _cppEngine;
+
+  @override
+  void initState() {
+    super.initState();
+    windowManager.addListener(this);
+    windowManager.setPreventClose(true); // Stop the X button from killing instantly
+    
+    _startEngine();
+    _scanForWallpapers();
+  }
+
+  // --- THE SMART BOOTER ---
+  void _startEngine() async {
+    try {
+      // 1. Ask Windows Task Manager if the engine is already running!
+      final result = await Process.run('tasklist', []);
+      
+      if (result.stdout.toString().contains('WallpaperEngine.exe')) {
+        print("C++ Engine is already running in the background. Reconnecting UI...");
+        // Do nothing! The pipe is already open and waiting for us.
+      } else {
+        // 2. Only boot it if it's dead
+        _cppEngine = await Process.start('WallpaperEngine.exe', [], runInShell: false);
+        print("Booted fresh C++ Engine.");
+      }
+    } catch (e) {
+      print("Could not start C++ engine: $e");
+    }
+  }
+
+  // --- INTERCEPT THE "X" BUTTON ---
   @override
   void onWindowClose() async {
     bool isPreventClose = await windowManager.isPreventClose();
     if (isPreventClose) {
-      await windowManager.hide();
-      PaintingBinding.instance.imageCache.clear();
-      PaintingBinding.instance.imageCache.clearLiveImages();
-      print("System Tray: UI Hidden and Memory Cache flushed.");
+      _showPowerMenu(); // Trigger the dialog instead of closing
     }
+  }
+  // --- THE ORCHESTRATOR MENU ---
+  void _showPowerMenu() {
+    showDialog(
+      context: context,
+      builder: (BuildContext context) {
+        return AlertDialog(
+          backgroundColor: const Color(0xFF1E1E1E),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: const Text('Shutdown Options', style: TextStyle(color: Colors.white)),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: const Icon(Icons.wallpaper, color: Colors.blueAccent),
+                title: const Text('Background Mode', style: TextStyle(color: Colors.white)),
+                subtitle: const Text('Close UI and Taskbar. Keep Live Wallpaper running.', style: TextStyle(color: Colors.white54)),
+                onTap: () {
+                  // OPTION A: THE ASSASSINATION
+                  // Kill Flutter instantly. C++ continues running the wallpaper.
+                  exit(0); 
+                },
+              ),
+              const Divider(color: Colors.white24),
+              ListTile(
+                leading: const Icon(Icons.power_settings_new, color: Colors.redAccent),
+                title: const Text('Total Shutdown', style: TextStyle(color: Colors.white)),
+                subtitle: const Text('Close everything entirely.', style: TextStyle(color: Colors.white54)),
+                onTap: () {
+                  // OPTION B: THE NUKE
+                  // 1. Force kill the C++ Engine via Windows Taskkill
+                  Process.runSync('taskkill', ['/F', '/IM', 'WallpaperEngine.exe']);
+                  // 2. Kill Flutter
+                  exit(0); 
+                },
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('Cancel', style: TextStyle(color: Colors.white70)),
+            ),
+          ],
+        );
+      },
+    );
   }
 
   Future<void> _scanForWallpapers() async {
@@ -168,6 +260,7 @@ class _DashboardScreenState extends State<DashboardScreen> with WindowListener {
       _videoFiles = mp4s;
     });
   }
+  
 
   Future<void> _importNewWallpaper() async {
     FilePickerResult? result = await FilePicker.pickFiles(
@@ -194,164 +287,183 @@ class _DashboardScreenState extends State<DashboardScreen> with WindowListener {
       backgroundColor: Colors.transparent,
       body: _isDockMode ? _buildDockUI() : _buildGalleryUI(),
     );
-  }
+  } 
 
   // --- UI STATE A: THE DOCK (WITH RADAR) ---
   Widget _buildDockUI() {
-    return Center(
-      child: Container(
-        height: 80,
-        padding: const EdgeInsets.symmetric(horizontal: 20),
-        decoration: BoxDecoration(
-          color: Colors.white.withValues(alpha: 0.10),
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(
-            color: Colors.white.withValues(alpha: 0.20),
+    return AnimatedSlide(
+      duration: const Duration(milliseconds: 700),
+      curve: Curves.easeOutCubic,
+      offset: _hideForFullscreen ? const Offset(0, 1.5) : const Offset(0, 0),
+      child: Center(
+        // --- THE MORPHING GLASS BOX ---
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 300),
+          curve: Curves.easeOutBack,
+          // Shrink the height and padding when minimized to form a "Pill"
+          height: _isMinimized ? 50 : 80,
+          padding: EdgeInsets.symmetric(horizontal: _isMinimized ? 8 : 20),
+          decoration: BoxDecoration(
+            color: Colors.white.withValues(alpha: 0.10),
+            borderRadius: BorderRadius.circular(_isMinimized ? 25 : 20),
+            border: Border.all(
+              color: Colors.white.withValues(alpha: 0.20),
+            ),
+          ),
+          
+          // --- THE FADE TRANSITION ENGINE ---
+          child: AnimatedSwitcher(
+            duration: const Duration(milliseconds: 200),
+            transitionBuilder: (Widget child, Animation<double> animation) {
+              return FadeTransition(
+                opacity: animation, 
+                child: ScaleTransition(scale: animation, child: child)
+              );
+            },
+            // Swap between the two UIs based on state
+            child: _isMinimized ? _buildMiniPill() : _buildFullDockRow(),
           ),
         ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            // --- NEW: START MENU BUTTON ---
-            IconButton(
-              icon: const Icon(Icons.window, color: Colors.blueAccent, size: 30),
-              tooltip: 'Start Menu',
-              onPressed: () => WallpaperController.sendCommand('SYS|START_MENU'),
+      ),
+    );
+  }
+
+  // --- THE NEW TINY "RESTORE" PILL ---
+  Widget _buildMiniPill() {
+    return Row(
+      key: const ValueKey('mini_pill'), // Keys are required for AnimatedSwitcher!
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        IconButton(
+          icon: const Icon(Icons.unfold_more, color: Colors.blueAccent, size: 26),
+          tooltip: 'Restore Taskbar',
+          onPressed: () => setState(() => _isMinimized = false),
+        ),
+      ],
+    );
+  }
+
+  // --- YOUR EXISTING DOCK (Moved into a helper function) ---
+  Widget _buildFullDockRow() {
+    return Row(
+      key: const ValueKey('full_dock'), // Keys are required for AnimatedSwitcher!
+      mainAxisSize: MainAxisSize.min,
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        // START MENU BUTTON
+        IconButton(
+          icon: const Icon(Icons.window, color: Colors.blueAccent, size: 30),
+          tooltip: 'Start Menu',
+          onPressed: () => WallpaperController.sendCommand('SYS|START_MENU'),
+        ),
+        const VerticalDivider(color: Colors.white24, indent: 20, endIndent: 20),
+
+        /*// MEDIA CONTROLS
+        IconButton(
+          icon: const Icon(Icons.play_arrow, color: Colors.white, size: 30),
+          onPressed: () => WallpaperController.sendCommand('PLAY'),
+        ),
+        IconButton(
+          icon: const Icon(Icons.pause, color: Colors.white, size: 30),
+          onPressed: () => WallpaperController.sendCommand('PAUSE'),
+        ),*/
+        const VerticalDivider(color: Colors.white24, indent: 20, endIndent: 20),
+
+        // APP RADAR
+        if (_openApps.isEmpty)
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 20),
+            child: SizedBox(
+              width: 24, height: 24,
+              child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white54),
             ),
-            const VerticalDivider(
-              color: Colors.white24,
-              indent: 20,
-              endIndent: 20,
-            ),
+          )
+        else
+          ..._openApps.asMap().entries.map((entry) {
+            int index = entry.key;
+            var app = entry.value;
 
-            /*// MEDIA CONTROLS
-            IconButton(
-              icon: const Icon(Icons.play_arrow, color: Colors.white, size: 30),
-              onPressed: () => WallpaperController.sendCommand('PLAY'),
-            ),
-            IconButton(
-              icon: const Icon(Icons.pause, color: Colors.white, size: 30),
-              onPressed: () => WallpaperController.sendCommand('PAUSE'),
-            ),*/
-            const VerticalDivider(
-              color: Colors.white24,
-              indent: 20,
-              endIndent: 20,
-            ),
+            bool isHovered = _hoveredIndex == index;
+            bool isAdjacent = _hoveredIndex != null && (_hoveredIndex! - index).abs() == 1;
 
-            // APP RADAR
-            if (_openApps.isEmpty)
-              const Padding(
-                padding: EdgeInsets.symmetric(horizontal: 20),
-                child: SizedBox(
-                  width: 24,
-                  height: 24,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: Colors.white54,
-                  ),
-                ),
-              )
-            else
-              ..._openApps.asMap().entries.map((entry) {
-                int index = entry.key;
-                var app = entry.value;
+            double scale = isHovered ? 1.4 : (isAdjacent ? 1.15 : 1.0);
+            double translateY = isHovered ? -10.0 : (isAdjacent ? -4.0 : 0.0);
 
-                // --- PHASE 5: THE macOS HOVER MATH ---
-                bool isHovered = _hoveredIndex == index;
-                bool isAdjacent = _hoveredIndex != null && (_hoveredIndex! - index).abs() == 1;
-
-                // Subtle scaling to fit your 44x44 constraints cleanly
-                double scale = isHovered ? 1.4 : (isAdjacent ? 1.15 : 1.0);
-                double translateY = isHovered ? -10.0 : (isAdjacent ? -4.0 : 0.0);
-
-                return MouseRegion(
-                  onEnter: (_) => setState(() => _hoveredIndex = index),
-                  onExit: (_) => setState(() => _hoveredIndex = null),
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 200),
-                    curve: Curves.easeOutBack,
-                    transform: Matrix4.identity()
-                      ..translate(0.0, translateY, 0.0)
-                      ..scale(scale, scale, 1.0),
-                    alignment: Alignment.center,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
-                      child: Tooltip(
-                        message: app.cleanTitle,
-                        preferBelow: false,
-                        waitDuration: const Duration(milliseconds: 2500),
-                        child: InkWell(
-                          onTap: () {
-                            WallpaperController.sendCommand('FOCUS|${app.id}');
-                          },
-                          borderRadius: BorderRadius.circular(6),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Container(
-                                width: 44,
-                                height: 44,
-                                alignment: Alignment.center,
-                                child: app.iconPath.isNotEmpty
-                                    ? Image.file(
-                                        File(app.iconPath),
-                                        width: 32,
-                                        height: 32,
-                                        key: ValueKey(app.iconPath),
-                                        errorBuilder: (context, error, stackTrace) {
-                                          return const Icon(
-                                            Icons.window,
-                                            color: Colors.white,
-                                          );
-                                        },
-                                      )
-                                    : const Icon(
-                                        Icons.window,
-                                        color: Colors.white,
-                                      ),
-                              ),
-                              const SizedBox(height: 4),
-                              Container(
-                                width: 3,
-                                height: 3,
-                                decoration: BoxDecoration(
-                                  color: Colors.blueAccent.withValues(alpha: 0.8),
-                                  borderRadius: BorderRadius.circular(2),
-                                ),
-                              ),
-                            ],
+            return MouseRegion(
+              onEnter: (_) => setState(() => _hoveredIndex = index),
+              onExit: (_) => setState(() => _hoveredIndex = null),
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 200),
+                curve: Curves.easeOutBack,
+                transform: Matrix4.identity()
+                  ..translate(0.0, translateY, 0.0)
+                  ..scale(scale, scale, 1.0),
+                alignment: Alignment.center,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  child: Tooltip(
+                    message: app.cleanTitle,
+                    preferBelow: false,
+                    waitDuration: const Duration(milliseconds: 500),
+                    child: InkWell(
+                      onTap: () {
+                        WallpaperController.sendCommand('FOCUS|${app.id}');
+                      },
+                      borderRadius: BorderRadius.circular(6),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 44, height: 44,
+                            alignment: Alignment.center,
+                            child: app.iconPath.isNotEmpty
+                                ? Image.file(
+                                    File(app.iconPath), width: 32, height: 32,
+                                    key: ValueKey(app.iconPath),
+                                    errorBuilder: (c, e, s) => const Icon(Icons.window, color: Colors.white),
+                                  )
+                                : const Icon(Icons.window, color: Colors.white),
                           ),
-                        ),
+                          const SizedBox(height: 4),
+                          Container(
+                            width: 3, height: 3,
+                            decoration: BoxDecoration(
+                              color: Colors.blueAccent.withValues(alpha: 0.8),
+                              borderRadius: BorderRadius.circular(2),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
-                );
-              }).toList(),
+                ),
+              ),
+            );
+          }).toList(),
 
-            const VerticalDivider(
-              color: Colors.white24,
-              indent: 20,
-              endIndent: 20,
-            ),
+        const VerticalDivider(color: Colors.white24, indent: 20, endIndent: 20),
 
-            // --- NEW: SYSTEM TRAY BUTTON ---
-            IconButton(
-              icon: const Icon(Icons.wifi, color: Colors.white, size: 28),
-              tooltip: 'Action Center',
-              onPressed: () => WallpaperController.sendCommand('SYS|ACTION_CENTER'),
-            ),
-
-            // EXPAND BUTTON
-            IconButton(
-              icon: const Icon(Icons.open_in_full, color: Colors.blueAccent, size: 30),
-              tooltip: 'Expand to Gallery',
-              onPressed: _toggleMorph,
-            ),
-          ],
+        // SYSTEM TRAY BUTTON
+        IconButton(
+          icon: const Icon(Icons.wifi, color: Colors.white, size: 28),
+          tooltip: 'Action Center',
+          onPressed: () => WallpaperController.sendCommand('SYS|ACTION_CENTER'),
         ),
-      ),
+
+        // --- NEW: COLLAPSE BUTTON ---
+        IconButton(
+          icon: const Icon(Icons.unfold_less, color: Colors.white70, size: 26),
+          tooltip: 'Collapse Taskbar',
+          onPressed: () => setState(() => _isMinimized = true),
+        ),
+
+        // EXPAND TO GALLERY BUTTON
+        IconButton(
+          icon: const Icon(Icons.open_in_full, color: Colors.blueAccent, size: 30),
+          tooltip: 'Expand to Gallery',
+          onPressed: _toggleMorph,
+        ),
+      ],
     );
   }
   // --- UI STATE B: THE GALLERY ---
@@ -369,8 +481,14 @@ class _DashboardScreenState extends State<DashboardScreen> with WindowListener {
             tooltip: 'Morph to Taskbar',
             onPressed: _toggleMorph, // The Morph Trigger!
           ),
-          actions: [
+          // --- NEW: POWER / SETTINGS BUTTON ---
+        actions: [
             IconButton(
+            icon: const Icon(Icons.power_settings_new, color: Colors.redAccent, size: 26),
+            tooltip: 'Power Options',
+            onPressed: _showPowerMenu, // Triggers our new Dialog!
+        ),
+                  IconButton(
               icon: const Icon(Icons.refresh),
               tooltip: 'Rescan Folder',
               onPressed: _scanForWallpapers,
