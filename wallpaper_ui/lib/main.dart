@@ -201,44 +201,59 @@ class _DashboardScreenState extends State<DashboardScreen> with WindowListener {
                 ),
               )
             else
-              ..._openApps.map(
-                (app) => Padding(
+            ..._openApps.map((app) {
+                return Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 8),
                   child: Tooltip(
                     message: app.cleanTitle,
                     preferBelow: false,
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Container(
-                          width: 44,
-                          height: 44,
-                          alignment: Alignment.center,
-                          child: app.iconPath.isNotEmpty
-                            ? Image.file(
-                                File(app.iconPath),
-                                width: 32,
-                                height: 32,
-                                key: ValueKey(app.iconPath),
-                                errorBuilder: (context, error, stackTrace) =>
-                                    const Icon(Icons.window, color: Colors.white),
-                              )
-                            : const Icon(Icons.window, color: Colors.white),
-                        ),
-                        const SizedBox(height: 4),
-                        Container(
-                          width: 3,
-                          height: 3,
-                          decoration: BoxDecoration(
-                            color: Colors.blueAccent.withValues(alpha: 0.8),
-                            borderRadius: BorderRadius.circular(2),
+                    waitDuration: const Duration(milliseconds: 500),
+                    child: InkWell(
+                      onTap: () {
+                        // Tell C++ to pull this specific window to the front!
+                        WallpaperController.sendCommand('FOCUS|${app.id}');
+                      },
+                      borderRadius: BorderRadius.circular(6),// Keeps the click ripple neat
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 44,
+                            height: 44,
+                            alignment: Alignment.center,
+                            child: app.iconPath.isNotEmpty
+                                ? Image.file(
+                                    File(app.iconPath),
+                                    width: 32,
+                                    height: 32,
+                                    key: ValueKey(app.iconPath),
+                                    errorBuilder: (context, error, stackTrace) {
+                                      return const Icon(
+                                        Icons.window,
+                                        color: Colors.white,
+                                      );
+                                    },
+                                  )
+                                : const Icon(
+                                    Icons.window,
+                                    color: Colors.white,
+                                  ),
                           ),
-                        ),
-                      ],
+                          const SizedBox(height: 4),
+                          Container(
+                            width: 3,
+                            height: 3,
+                            decoration: BoxDecoration(
+                              color: Colors.blueAccent.withValues(alpha: 0.8),
+                              borderRadius: BorderRadius.circular(2),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
-                ),
-              ),
+                );
+              }).toList(),
             const VerticalDivider(
               color: Colors.white24,
               indent: 20,

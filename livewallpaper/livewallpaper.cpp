@@ -375,7 +375,43 @@ void PipeServerThread() {
                     g_player->Source(MediaSource::CreateFromUri(Uri(wPath)));
                     g_player->Play();
                 }
-                // ... (Inside your stateless Pipe Server ReadFile block) ...
+                
+                else if (message.rfind("FOCUS|", 0) == 0) {
+                    // 1. Extract the Window ID from the pipe message
+                    std::string idStr = message.substr(6);
+                    HWND targetHwnd = (HWND)(uintptr_t)std::stoull(idStr);
+
+                    if (targetHwnd && IsWindow(targetHwnd)) {
+
+                        // 2. If the window is minimized to the taskbar, restore it!
+                        if (IsIconic(targetHwnd)) {
+                            ShowWindow(targetHwnd, SW_RESTORE);
+                        }
+
+                        // 3. THE "CHEAT CODE" (Thread Input Attachment)
+                        HWND hForeground = GetForegroundWindow();
+                        DWORD idForeground = GetWindowThreadProcessId(hForeground, NULL);
+                        DWORD idTarget = GetWindowThreadProcessId(targetHwnd, NULL);
+                        DWORD idMyThread = GetCurrentThreadId();
+
+                        // If the app isn't already in focus, force it!
+                        if (idForeground != idTarget) {
+                            // Briefly merge our thread with the currently focused thread
+                            AttachThreadInput(idForeground, idMyThread, TRUE);
+
+                            // Now Windows trusts us! Pull the app to the front.
+                            SetForegroundWindow(targetHwnd);
+                            BringWindowToTop(targetHwnd);
+
+                            // Immediately detach so we don't crash the OS message pump
+                            AttachThreadInput(idForeground, idMyThread, FALSE);
+                        }
+                        else {
+                            // Fallback for simple cases
+                            SetForegroundWindow(targetHwnd);
+                        }
+                    }
+                }
 
                 else if (message == "MORPH|TASKBAR") {
                     HWND hwnd = FindWindowW(NULL, L"wallpaper_ui");
