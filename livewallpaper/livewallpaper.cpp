@@ -10,7 +10,14 @@
 #include <thread>
 #include <string>
 #include <fstream>
+#include <dwmapi.h>
+#pragma comment(lib, "dwmapi.lib")// for removing unwanted icons from taskbar
 #include <vector>
+//gdi++ for encoding hicon to png
+#include <gdiplus.h>
+#pragma comment(lib, "gdiplus.lib")
+using namespace Gdiplus;
+ULONG_PTR gdiplusToken;
 
 // --- UNDOCUMENTED WINDOWS API STRUCTURES ---
 enum WINDOWCOMPOSITIONATTRIB {
@@ -163,10 +170,16 @@ void SetWindowGlass(HWND hwnd, bool enableGlass) {
 
 // --- PHASE 2: THE APP RADAR ---
 
-// 1. The Alt-Tab Filter: Ignores invisible and background system processes
+// 1. The Alt-Tab Filter: Ignores invisible, cloaked, and background system processes
 BOOL IsAltTabWindow(HWND hwnd) {
-    if (!IsWindowVisible(hwnd)) return FALSE; // Must be visible
+    if (!IsWindowVisible(hwnd)) return FALSE; // Must be "visible"
     if (GetWindowTextLengthW(hwnd) == 0) return FALSE; // Must have a title
+
+    // --- THE UWP GHOST KILLER ---
+    // Ask the Desktop Window Manager if this window is secretly "Cloaked" (hidden UWP app or virtual desktop)
+    int cloaked = 0;
+    DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked));
+    if (cloaked != 0) return FALSE; // It is a ghost! Kill it.
 
     HWND hwndWalk = GetAncestor(hwnd, GA_ROOTOWNER);
     HWND hwndTry = GetLastActivePopup(hwndWalk);
@@ -181,14 +194,24 @@ BOOL IsAltTabWindow(HWND hwnd) {
     LONG exStyle = GetWindowLong(hwnd, GWL_EXSTYLE);
     if (exStyle & WS_EX_TOOLWINDOW) return FALSE;
 
-    // Ignore Windows system desktop elements
+    // --- THE CLASS BLACKLIST ---
     wchar_t className[256];
     GetClassNameW(hwnd, className, 256);
     if (wcscmp(className, L"Progman") == 0 ||
         wcscmp(className, L"WorkerW") == 0 ||
         wcscmp(className, L"Shell_TrayWnd") == 0 ||
-        wcscmp(className, L"FLUTTER_RUNNER_WIN32_WINDOW") == 0 || // Ignore our own dock!
-        wcscmp(className, L"wallpaper_ui") == 0) {
+        wcscmp(className, L"FLUTTER_RUNNER_WIN32_WINDOW") == 0 ||
+        wcscmp(className, L"wallpaper_ui") == 0 ||
+        wcscmp(className, L"Windows.UI.Core.CoreWindow") == 0) { // Kills the Settings duplicate!
+        return FALSE;
+    }
+
+    // --- THE TITLE BLACKLIST ---
+    wchar_t title[512];
+    GetWindowTextW(hwnd, title, 512);
+    std::wstring wTitle(title);
+    if (wTitle == L"Windows Input Experience" ||
+        wTitle == L"Program Manager") {
         return FALSE;
     }
 
@@ -212,45 +235,91 @@ BOOL CALLBACK EnumWindowsProc(HWND hwnd, LPARAM lParam) {
     return TRUE;
 }
 
+// 1. Finds the specific internal ID for the PNG encoder in Windows
+int GetEncoderClsid(const WCHAR* format, CLSID* pClsid) {
+    UINT num = 0; UINT size = 0;
+    GetImageEncodersSize(&num, &size);
+    if (size == 0) return -1;
+    ImageCodecInfo* pImageCodecInfo = (ImageCodecInfo*)(malloc(size));
+    if (pImageCodecInfo == NULL) return -1;
+    GetImageEncoders(num, size, pImageCodecInfo);
+    for (UINT j = 0; j < num; ++j) {
+        if (wcscmp(pImageCodecInfo[j].MimeType, format) == 0) {
+            *pClsid = pImageCodecInfo[j].Clsid;
+            free(pImageCodecInfo);
+            return j;
+        }
+    }
+    free(pImageCodecInfo);
+    return -1;
+}
+
+// 2. Grabs an HICON from a window and saves it as a PNG file
+std::string SaveIconAsPng(HWND hwnd, std::string folderPath) {
+    // Try to get the Large icon, then Small icon, then Class icon
+    HICON hIcon = (HICON)SendMessageW(hwnd, WM_GETICON, ICON_BIG, 0);
+    if (!hIcon) hIcon = (HICON)SendMessageW(hwnd, WM_GETICON, ICON_SMALL, 0);
+    if (!hIcon) hIcon = (HICON)GetClassLongPtrW(hwnd, GCLP_HICON);
+
+    if (!hIcon) return ""; // No icon found
+
+    // Convert HICON to GDI+ Bitmap
+    Bitmap bitmap(hIcon);
+    CLSID pngClsid;
+    GetEncoderClsid(L"image/png", &pngClsid);
+
+    std::string filePath = folderPath + "\\" + std::to_string((uintptr_t)hwnd) + ".png";
+
+    // Convert string path to Wide string for GDI+
+    int size_needed = MultiByteToWideChar(CP_UTF8, 0, &filePath[0], (int)filePath.size(), NULL, 0);
+    std::wstring wPath(size_needed, 0);
+    MultiByteToWideChar(CP_UTF8, 0, &filePath[0], (int)filePath.size(), &wPath[0], size_needed);
+
+    Status status = bitmap.Save(wPath.c_str(), &pngClsid, NULL);
+    return (status == Ok) ? filePath : "";
+}
+
 // 4. The JSON Builder
 void ScanAppsAndSaveJson() {
     g_openApps.clear();
-    EnumWindows(EnumWindowsProc, 0); // Command the OS to scan all windows!
+    EnumWindows(EnumWindowsProc, 0);
 
-    // Build a simple JSON string array: [{"id": 1234, "title": "Chrome"}, ...]
+    char* userProfile;
+    size_t len;
+    _dupenv_s(&userProfile, &len, "USERPROFILE");
+    if (!userProfile) return;
+
+    std::string baseDir = std::string(userProfile) + "\\Documents";
+    std::string iconDir = baseDir + "\\RadarIcons";
+    CreateDirectoryA(iconDir.c_str(), NULL); // Ensure the folder exists
+
     std::string json = "[";
     for (size_t i = 0; i < g_openApps.size(); ++i) {
-        // Convert Wide text to standard UTF-8 text for Flutter
+        // --- EXTRACTION ---
+        std::string iconPath = SaveIconAsPng(g_openApps[i].hwnd, iconDir);
+
+        // Clean paths for JSON (C:\Users\... to C:/Users/...)
+        for (auto& c : iconPath) if (c == '\\') c = '/';
+
         std::wstring wtitle = g_openApps[i].title;
         int size = WideCharToMultiByte(CP_UTF8, 0, &wtitle[0], -1, NULL, 0, NULL, NULL);
         std::string title(size, 0);
         WideCharToMultiByte(CP_UTF8, 0, &wtitle[0], -1, &title[0], size, NULL, NULL);
-        title.pop_back(); // Remove null terminator
+        title.pop_back();
 
-        // Clean any quotes in the window title so it doesn't break our JSON format
-        std::string clean_title;
-        for (char c : title) {
-            if (c == '\"') clean_title += "\\\"";
-            else if (c == '\\') clean_title += "\\\\";
-            else clean_title += c;
-        }
+        json += "{\"id\": " + std::to_string((uintptr_t)g_openApps[i].hwnd) +
+            ", \"title\": \"" + title +
+            "\", \"iconPath\": \"" + iconPath + "\"}";
 
-        json += "{\"id\": " + std::to_string((uintptr_t)g_openApps[i].hwnd) + ", \"title\": \"" + clean_title + "\"}";
         if (i < g_openApps.size() - 1) json += ",";
     }
     json += "]";
 
-    // Save the list instantly to Documents/radar_apps.json
-    char* userProfile;
-    size_t len;
-    _dupenv_s(&userProfile, &len, "USERPROFILE");
-    if (userProfile) {
-        std::string path = std::string(userProfile) + "\\Documents\\radar_apps.json";
-        std::ofstream outFile(path);
-        outFile << json;
-        outFile.close();
-        free(userProfile);
-    }
+    std::string path = baseDir + "\\radar_apps.json";
+    std::ofstream outFile(path);
+    outFile << json;
+    outFile.close();
+    free(userProfile);
 }
 
 // --- THE IPC NAMED PIPE SERVER (BACKGROUND THREAD) ---
@@ -417,6 +486,9 @@ int WINAPI WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _
             SetProcessDPIAware();
         }
 
+        GdiplusStartupInput gdiplusStartupInput;
+        GdiplusStartup(&gdiplusToken, &gdiplusStartupInput, NULL);
+
         init_apartment(apartment_type::single_threaded);
 
         DispatcherQueueOptions options{ sizeof(DispatcherQueueOptions), DQTYPE_THREAD_CURRENT, DQTAT_COM_NONE };
@@ -510,6 +582,8 @@ int WINAPI WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _
             TranslateMessage(&msg);
             DispatchMessage(&msg);
         }
+
+        GdiplusShutdown(gdiplusToken);
     }
     catch (winrt::hresult_error const& ex) {
         MessageBoxW(NULL, ex.message().c_str(), L"FATAL WINRT CRASH", MB_ICONERROR);

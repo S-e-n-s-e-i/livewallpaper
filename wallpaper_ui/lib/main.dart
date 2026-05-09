@@ -196,18 +196,25 @@ class _DashboardScreenState extends State<DashboardScreen> with WindowListener {
               ..._openApps.map((app) => Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 8),
                 child: Tooltip(
-                  message: app.title, // Hover to see the app name!
+                 message: app.title,// Hover to see the app name!
                   child: Container(
-                    width: 40,
-                    height: 40,
-                    decoration: BoxDecoration(
-                      color: Colors.white24, // Temporary placeholder box
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: const Center(
-                      child: Icon(Icons.window, color: Colors.white, size: 20), // Temporary placeholder icon
-                    ),
+                  width: 44,
+                  height: 44,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(10),
+                    // Optional: add a subtle hover effect or background
                   ),
+                  child: app.iconPath.isNotEmpty 
+                    ? Image.file(
+                        File(app.iconPath),
+                        width: 32,
+                        height: 32,
+                        // This ensures Flutter doesn't keep old icons in memory
+                        key: ValueKey(app.iconPath), 
+                        errorBuilder: (context, error, stackTrace) => const Icon(Icons.window, color: Colors.white),
+                      )
+                    : const Icon(Icons.window, color: Colors.white),
+                ),
                 ),
               )).toList(),
 

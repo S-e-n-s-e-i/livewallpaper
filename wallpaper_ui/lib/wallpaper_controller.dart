@@ -84,13 +84,15 @@ class WallpaperController {
 class AppWindow {
   final int id;
   final String title;
+  final String iconPath; // NEW
 
-  AppWindow({required this.id, required this.title});
+  AppWindow({required this.id, required this.title, required this.iconPath});
 
   factory AppWindow.fromJson(Map<String, dynamic> json) {
     return AppWindow(
       id: json['id'],
       title: json['title'],
+      iconPath: json['iconPath'] ?? '', // NEW
     );
   }
 }
