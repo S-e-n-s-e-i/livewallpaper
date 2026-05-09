@@ -123,35 +123,51 @@ VOID CALLBACK ResourceMonitorTimer(HWND hwnd, UINT uMsg, UINT_PTR idEvent, DWORD
         }
     }
 }
-
-// --- NATIVE TASKBAR CONTROLLER ---
-// --- UPGRADED NATIVE TASKBAR CONTROLLER (WORK AREA FIX) ---
+// --- THE INTANGIBLE PHANTOM TASKBAR FIX ---
 void ToggleNativeTaskbar(bool show) {
     HWND taskbar = FindWindowW(L"Shell_TrayWnd", NULL);
     HWND startButton = FindWindowW(L"Button", L"Start");
-
     if (!taskbar) return;
 
-    // We must use APPBARDATA to command the Windows Shell directly
     APPBARDATA abd;
     abd.cbSize = sizeof(APPBARDATA);
     abd.hWnd = taskbar;
 
     if (show) {
-        // 1. Tell Windows to reserve the space at the bottom again
+        // 1. Tell Windows we need the screen space back for the taskbar
         abd.lParam = ABS_ALWAYSONTOP;
         SHAppBarMessage(ABM_SETSTATE, &abd);
 
-        // 2. Make the native taskbar visible
+        // 2. Strip the Phantom flags so it becomes visible and clickable again
+        LONG_PTR exStyle = GetWindowLongPtr(taskbar, GWL_EXSTYLE);
+        SetWindowLongPtr(taskbar, GWL_EXSTYLE, exStyle & ~WS_EX_LAYERED & ~WS_EX_TRANSPARENT);
+
+        if (startButton) {
+            LONG_PTR btnExStyle = GetWindowLongPtr(startButton, GWL_EXSTYLE);
+            SetWindowLongPtr(startButton, GWL_EXSTYLE, btnExStyle & ~WS_EX_LAYERED & ~WS_EX_TRANSPARENT);
+        }
+
+        // 3. Show it natively
         ShowWindow(taskbar, SW_SHOW);
         if (startButton) ShowWindow(startButton, SW_SHOW);
     }
     else {
-        // 1. Tell Windows to free up the space! (Forces Work Area recalculation)
+        // 1. THE TRICK: Tell Windows to Auto-Hide! This perfectly expands your maximized apps to 100% full screen.
         abd.lParam = ABS_AUTOHIDE;
         SHAppBarMessage(ABM_SETSTATE, &abd);
 
-        // 2. Hide the taskbar completely so we don't see the 2-pixel auto-hide trigger line
+        // 2. THE PHANTOM BLIND: Make the taskbar 100% invisible AND click-through!
+        LONG_PTR exStyle = GetWindowLongPtr(taskbar, GWL_EXSTYLE);
+        SetWindowLongPtr(taskbar, GWL_EXSTYLE, exStyle | WS_EX_LAYERED | WS_EX_TRANSPARENT);
+        SetLayeredWindowAttributes(taskbar, 0, 0, LWA_ALPHA);
+
+        if (startButton) {
+            LONG_PTR btnExStyle = GetWindowLongPtr(startButton, GWL_EXSTYLE);
+            SetWindowLongPtr(startButton, GWL_EXSTYLE, btnExStyle | WS_EX_LAYERED | WS_EX_TRANSPARENT);
+            SetLayeredWindowAttributes(startButton, 0, 0, LWA_ALPHA);
+        }
+
+        // 3. Hide it normally (Even if Explorer overrides this, the Phantom blind prevents you from seeing it!)
         ShowWindow(taskbar, SW_HIDE);
         if (startButton) ShowWindow(startButton, SW_HIDE);
     }
