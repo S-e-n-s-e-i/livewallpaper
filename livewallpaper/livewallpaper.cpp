@@ -514,6 +514,18 @@ void PipeServerThread() {
                         SetWindowGlass(hwnd, false);
                     }
                 }
+                else if (message == "SYS|START_MENU") {
+                    // Simulates pressing the physical "Windows" key to open the Start Menu
+                    keybd_event(VK_LWIN, 0, 0, 0);
+                    keybd_event(VK_LWIN, 0, KEYEVENTF_KEYUP, 0);
+                    }
+                else if (message == "SYS|ACTION_CENTER") {
+                    // Simulates "Win + A" to open the Windows 11 Wi-Fi/Bluetooth/Audio panel
+                    keybd_event(VK_LWIN, 0, 0, 0);
+                    keybd_event('A', 0, 0, 0);
+                    keybd_event('A', 0, KEYEVENTF_KEYUP, 0);
+                    keybd_event(VK_LWIN, 0, KEYEVENTF_KEYUP, 0);
+                    }
                 else if (message == "GET_APPS") {
                     // Triggers the OS scan and dumps the JSON file
                     ScanAppsAndSaveJson();

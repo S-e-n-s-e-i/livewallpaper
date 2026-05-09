@@ -61,6 +61,7 @@ class _DashboardScreenState extends State<DashboardScreen> with WindowListener {
   bool _isDockMode = false;
   List<AppWindow> _openApps = [];
   Timer? _radarTimer; // NEW: The Live Radar Loop
+  int? _hoveredIndex; // Tracks the macOS hover effect
 
   void _startRadarLoop() async {
     final apps = await WallpaperController.getOpenApps();
@@ -212,6 +213,19 @@ class _DashboardScreenState extends State<DashboardScreen> with WindowListener {
           mainAxisSize: MainAxisSize.min,
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
+            // --- NEW: START MENU BUTTON ---
+            IconButton(
+              icon: const Icon(Icons.window, color: Colors.blueAccent, size: 30),
+              tooltip: 'Start Menu',
+              onPressed: () => WallpaperController.sendCommand('SYS|START_MENU'),
+            ),
+            const VerticalDivider(
+              color: Colors.white24,
+              indent: 20,
+              endIndent: 20,
+            ),
+
+            /*// MEDIA CONTROLS
             IconButton(
               icon: const Icon(Icons.play_arrow, color: Colors.white, size: 30),
               onPressed: () => WallpaperController.sendCommand('PLAY'),
@@ -219,12 +233,14 @@ class _DashboardScreenState extends State<DashboardScreen> with WindowListener {
             IconButton(
               icon: const Icon(Icons.pause, color: Colors.white, size: 30),
               onPressed: () => WallpaperController.sendCommand('PAUSE'),
-            ),
+            ),*/
             const VerticalDivider(
               color: Colors.white24,
               indent: 20,
               endIndent: 20,
             ),
+
+            // APP RADAR
             if (_openApps.isEmpty)
               const Padding(
                 padding: EdgeInsets.symmetric(horizontal: 20),
@@ -238,64 +254,96 @@ class _DashboardScreenState extends State<DashboardScreen> with WindowListener {
                 ),
               )
             else
-            ..._openApps.map((app) {
-                return Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  child: Tooltip(
-                    message: app.cleanTitle,
-                    preferBelow: false,
-                    waitDuration: const Duration(milliseconds: 500),
-                    child: InkWell(
-                      onTap: () {
-                        // Tell C++ to pull this specific window to the front!
-                        WallpaperController.sendCommand('FOCUS|${app.id}');
-                      },
-                      borderRadius: BorderRadius.circular(6),// Keeps the click ripple neat
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Container(
-                            width: 44,
-                            height: 44,
-                            alignment: Alignment.center,
-                            child: app.iconPath.isNotEmpty
-                                ? Image.file(
-                                    File(app.iconPath),
-                                    width: 32,
-                                    height: 32,
-                                    key: ValueKey(app.iconPath),
-                                    errorBuilder: (context, error, stackTrace) {
-                                      return const Icon(
+              ..._openApps.asMap().entries.map((entry) {
+                int index = entry.key;
+                var app = entry.value;
+
+                // --- PHASE 5: THE macOS HOVER MATH ---
+                bool isHovered = _hoveredIndex == index;
+                bool isAdjacent = _hoveredIndex != null && (_hoveredIndex! - index).abs() == 1;
+
+                // Subtle scaling to fit your 44x44 constraints cleanly
+                double scale = isHovered ? 1.4 : (isAdjacent ? 1.15 : 1.0);
+                double translateY = isHovered ? -10.0 : (isAdjacent ? -4.0 : 0.0);
+
+                return MouseRegion(
+                  onEnter: (_) => setState(() => _hoveredIndex = index),
+                  onExit: (_) => setState(() => _hoveredIndex = null),
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 200),
+                    curve: Curves.easeOutBack,
+                    transform: Matrix4.identity()
+                      ..translate(0.0, translateY, 0.0)
+                      ..scale(scale, scale, 1.0),
+                    alignment: Alignment.center,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      child: Tooltip(
+                        message: app.cleanTitle,
+                        preferBelow: false,
+                        waitDuration: const Duration(milliseconds: 2500),
+                        child: InkWell(
+                          onTap: () {
+                            WallpaperController.sendCommand('FOCUS|${app.id}');
+                          },
+                          borderRadius: BorderRadius.circular(6),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                width: 44,
+                                height: 44,
+                                alignment: Alignment.center,
+                                child: app.iconPath.isNotEmpty
+                                    ? Image.file(
+                                        File(app.iconPath),
+                                        width: 32,
+                                        height: 32,
+                                        key: ValueKey(app.iconPath),
+                                        errorBuilder: (context, error, stackTrace) {
+                                          return const Icon(
+                                            Icons.window,
+                                            color: Colors.white,
+                                          );
+                                        },
+                                      )
+                                    : const Icon(
                                         Icons.window,
                                         color: Colors.white,
-                                      );
-                                    },
-                                  )
-                                : const Icon(
-                                    Icons.window,
-                                    color: Colors.white,
-                                  ),
+                                      ),
+                              ),
+                              const SizedBox(height: 4),
+                              Container(
+                                width: 3,
+                                height: 3,
+                                decoration: BoxDecoration(
+                                  color: Colors.blueAccent.withValues(alpha: 0.8),
+                                  borderRadius: BorderRadius.circular(2),
+                                ),
+                              ),
+                            ],
                           ),
-                          const SizedBox(height: 4),
-                          Container(
-                            width: 3,
-                            height: 3,
-                            decoration: BoxDecoration(
-                              color: Colors.blueAccent.withValues(alpha: 0.8),
-                              borderRadius: BorderRadius.circular(2),
-                            ),
-                          ),
-                        ],
+                        ),
                       ),
                     ),
                   ),
                 );
               }).toList(),
+
             const VerticalDivider(
               color: Colors.white24,
               indent: 20,
               endIndent: 20,
             ),
+
+            // --- NEW: SYSTEM TRAY BUTTON ---
+            IconButton(
+              icon: const Icon(Icons.wifi, color: Colors.white, size: 28),
+              tooltip: 'Action Center',
+              onPressed: () => WallpaperController.sendCommand('SYS|ACTION_CENTER'),
+            ),
+
+            // EXPAND BUTTON
             IconButton(
               icon: const Icon(Icons.open_in_full, color: Colors.blueAccent, size: 30),
               tooltip: 'Expand to Gallery',
@@ -306,7 +354,6 @@ class _DashboardScreenState extends State<DashboardScreen> with WindowListener {
       ),
     );
   }
-
   // --- UI STATE B: THE GALLERY ---
   Widget _buildGalleryUI() {
     return Container(
