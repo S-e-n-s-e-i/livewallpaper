@@ -56,89 +56,84 @@ class _DashboardScreenState extends State<DashboardScreen> with WindowListener {
   List<File> _videoFiles = [];
   String _galleryPath = '';
 
+  // --- THE SHAPE-SHIFTER STATE ---
+  bool _isDockMode = false;
+
   @override
   void initState() {
     super.initState();
-    windowManager.addListener(this); // Listen for window events
+    windowManager.addListener(this);
     _scanForWallpapers();
   }
+
   @override
   void dispose() {
-    windowManager.removeListener(this); // Clean up
+    windowManager.removeListener(this);
     super.dispose();
   }
+
+  // --- THE MORPH TOGGLE ---
+  void _toggleMorph() async {
+    setState(() {
+      _isDockMode = !_isDockMode;
+    });
+
+    if (_isDockMode) {
+      // Hide native taskbar and shrink our window to a glass dock
+      await WallpaperController.sendCommand('DOCK|ENABLE');
+      await WallpaperController.sendCommand('MORPH|TASKBAR');
+    } else {
+      // Restore native taskbar and grow our window back to a gallery
+      await WallpaperController.sendCommand('MORPH|GALLERY');
+      await WallpaperController.sendCommand('DOCK|DISABLE');
+    }
+  }
+
   // --- THE STEALTH MODE INTERCEPTOR ---
-  // --- THE STEALTH MODE INTERCEPTOR & MEMORY FLUSH ---
   @override
   void onWindowClose() async {
     bool isPreventClose = await windowManager.isPreventClose();
     if (isPreventClose) {
-      // 1. Hide the UI window
       await windowManager.hide();
-      
-      // 2. RUTHLESS MEMORY FLUSH
-      // This forces Flutter to delete all cached images, thumbnails, and UI canvases from RAM.
       PaintingBinding.instance.imageCache.clear();
       PaintingBinding.instance.imageCache.clearLiveImages();
-      
       print("System Tray: UI Hidden and Memory Cache flushed.");
     }
   }
 
-  // --- THE AUTO-SCANNER ---
   Future<void> _scanForWallpapers() async {
     final envPath = Platform.environment['USERPROFILE'];
     if (envPath == null) return;
-
-    // 1. Define the dedicated folder
     final dir = Directory('$envPath\\Documents\\LiveWallpapers');
-
-    // 2. If the folder doesn't exist yet, create it automatically!
     if (!await dir.exists()) {
       await dir.create(recursive: true);
     }
-
     setState(() {
       _galleryPath = dir.path;
     });
-
-    // 3. Scan the folder for anything ending in .mp4
     final List<FileSystemEntity> entities = await dir.list().toList();
     final List<File> mp4s = [];
-
     for (var entity in entities) {
       if (entity is File && entity.path.toLowerCase().endsWith('.mp4')) {
         mp4s.add(entity);
       }
     }
-
-    // 4. Update the UI with the found videos
     setState(() {
       _videoFiles = mp4s;
     });
   }
-  // --- THE IMPORT PIPELINE ---
+
   Future<void> _importNewWallpaper() async {
-    // 1. Open the native Windows file picker (only allow MP4s)
     FilePickerResult? result = await FilePicker.pickFiles(
       type: FileType.custom,
       allowedExtensions: ['mp4'],
     );
-
     if (result != null && result.files.single.path != null) {
-      // 2. Get the file the user selected
       File sourceFile = File(result.files.single.path!);
       String fileName = result.files.single.name;
-
-      // 3. Define the destination in our LiveWallpapers folder
       String destinationPath = '$_galleryPath\\$fileName';
-
-      // 4. Copy the file!
       try {
         await sourceFile.copy(destinationPath);
-        print('Successfully imported: $fileName');
-        
-        // 5. Instantly refresh the UI to show the new video
         _scanForWallpapers();
       } catch (e) {
         print('Error copying file: $e');
@@ -148,61 +143,107 @@ class _DashboardScreenState extends State<DashboardScreen> with WindowListener {
 
   @override
   Widget build(BuildContext context) {
+    // CRITICAL: The Scaffold MUST be transparent for C++ glass to work!
     return Scaffold(
-      appBar: AppBar(
-        
-        title: const Text('Live Wallpaper Engine'),
-        centerTitle: true,
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.refresh),
-            tooltip: 'Rescan Folder',
-            onPressed: _scanForWallpapers, // Manually trigger a rescan
-          )
-        ],
-      ),
-      body: Column(
-        
-        children: [
-          // --- THE TOP CONTROL BAR ---
-          Container(
-            padding: const EdgeInsets.all(20),
-            color: Colors.black26,
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-              children: [
-                ElevatedButton.icon(
-                  onPressed: () => WallpaperController.sendCommand('PLAY'),
-                  icon: const Icon(Icons.play_arrow),
-                  label: const Text('Resume'),
-                ),
-                ElevatedButton.icon(
-                  onPressed: () => WallpaperController.sendCommand('PAUSE'),
-                  icon: const Icon(Icons.pause),
-                  label: const Text('Pause'),
-                ),
-              ],
+      backgroundColor: Colors.transparent,
+      body: _isDockMode ? _buildDockUI() : _buildGalleryUI(),
+    );
+  }
+
+  // --- UI STATE A: THE DOCK ---
+  Widget _buildDockUI() {
+    return Center(
+      child: Container(
+        height: 80,
+        decoration: BoxDecoration(
+          color: Colors.white.withOpacity(0.1), // Subtle tint over the pure glass
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: Colors.white.withOpacity(0.2)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            IconButton(
+              icon: const Icon(Icons.play_arrow, color: Colors.white, size: 30),
+              onPressed: () => WallpaperController.sendCommand('PLAY'),
             ),
-          ),
-          
-          // --- THE DYNAMIC GALLERY ---
-          Expanded(
-            child: _videoFiles.isEmpty
-                ? _buildEmptyState()
-                : _buildGalleryGrid(),
-          ),
-        ],
-      ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: _importNewWallpaper,
-        icon: const Icon(Icons.add),
-        label: const Text('Add Wallpaper'),
-        backgroundColor: Colors.blueAccent,
+            IconButton(
+              icon: const Icon(Icons.pause, color: Colors.white, size: 30),
+              onPressed: () => WallpaperController.sendCommand('PAUSE'),
+            ),
+            const VerticalDivider(color: Colors.white24, indent: 20, endIndent: 20),
+            // The Button that transforms it back!
+            IconButton(
+              icon: const Icon(Icons.open_in_full, color: Colors.blueAccent, size: 30),
+              tooltip: 'Expand to Gallery',
+              onPressed: _toggleMorph,
+            ),
+          ],
+        ),
       ),
     );
   }
 
-  // UI: What to show when the folder is empty
+  // --- UI STATE B: THE GALLERY ---
+  Widget _buildGalleryUI() {
+    return Container(
+      color: const Color(0xFF1E1E1E), // Solid dark background for gallery mode
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        appBar: AppBar(
+          title: const Text('Live Wallpaper Engine'),
+          centerTitle: true,
+          backgroundColor: Colors.black87,
+          leading: IconButton(
+            icon: const Icon(Icons.minimize),
+            tooltip: 'Morph to Taskbar',
+            onPressed: _toggleMorph, // The Morph Trigger!
+          ),
+          actions: [
+            IconButton(
+              icon: const Icon(Icons.refresh),
+              tooltip: 'Rescan Folder',
+              onPressed: _scanForWallpapers,
+            )
+          ],
+        ),
+        body: Column(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(20),
+              color: Colors.black26,
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                children: [
+                  ElevatedButton.icon(
+                    onPressed: () => WallpaperController.sendCommand('PLAY'),
+                    icon: const Icon(Icons.play_arrow),
+                    label: const Text('Resume'),
+                  ),
+                  ElevatedButton.icon(
+                    onPressed: () => WallpaperController.sendCommand('PAUSE'),
+                    icon: const Icon(Icons.pause),
+                    label: const Text('Pause'),
+                  ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: _videoFiles.isEmpty ? _buildEmptyState() : _buildGalleryGrid(),
+            ),
+          ],
+        ),
+        floatingActionButton: FloatingActionButton.extended(
+          onPressed: _importNewWallpaper,
+          icon: const Icon(Icons.add),
+          label: const Text('Add Wallpaper'),
+          backgroundColor: Colors.blueAccent,
+        ),
+      ),
+    );
+  }
+
   Widget _buildEmptyState() {
     return Center(
       child: Column(
@@ -210,49 +251,37 @@ class _DashboardScreenState extends State<DashboardScreen> with WindowListener {
         children: [
           const Icon(Icons.folder_open, size: 64, color: Colors.grey),
           const SizedBox(height: 16),
-          const Text(
-            'No wallpapers found.',
-            style: TextStyle(fontSize: 20, color: Colors.grey),
-          ),
+          const Text('No wallpapers found.', style: TextStyle(fontSize: 20, color: Colors.grey)),
           const SizedBox(height: 8),
-          Text(
-            'Drop .mp4 files into:\n$_galleryPath',
-            textAlign: TextAlign.center,
-            style: const TextStyle(color: Colors.grey),
-          ),
+          Text('Drop .mp4 files into:\n$_galleryPath', textAlign: TextAlign.center, style: const TextStyle(color: Colors.grey)),
         ],
       ),
     );
   }
 
-  // UI: The Grid of Videos
   Widget _buildGalleryGrid() {
     return GridView.builder(
       padding: const EdgeInsets.all(20),
       gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 3, // 3 columns
+        crossAxisCount: 3,
         crossAxisSpacing: 16,
         mainAxisSpacing: 16,
-        childAspectRatio: 16 / 9, // Widescreen aspect ratio for cards
+        childAspectRatio: 16 / 9,
       ),
       itemCount: _videoFiles.length,
       itemBuilder: (context, index) {
         final file = _videoFiles[index];
-        // Extract just the file name (e.g., "yuta.mp4")
         final fileName = file.uri.pathSegments.last;
-
         return Card(
           clipBehavior: Clip.antiAlias,
           elevation: 4,
           child: InkWell(
             onTap: () {
-              // FIRE THE BRIDGE COMMAND!
               WallpaperController.saveWallpaperChoice(file.path);
             },
             child: Stack(
               fit: StackFit.expand,
               children: [
-                // Placeholder gradient (later we can add real video thumbnails)
                 Container(
                   decoration: const BoxDecoration(
                     gradient: LinearGradient(
@@ -263,11 +292,8 @@ class _DashboardScreenState extends State<DashboardScreen> with WindowListener {
                   ),
                   child: const Icon(Icons.movie, size: 48, color: Colors.white24),
                 ),
-                // File Name Label
                 Positioned(
-                  bottom: 0,
-                  left: 0,
-                  right: 0,
+                  bottom: 0, left: 0, right: 0,
                   child: Container(
                     color: Colors.black54,
                     padding: const EdgeInsets.all(8),

@@ -11,6 +11,34 @@
 #include <string>
 #include <fstream>
 
+// --- UNDOCUMENTED WINDOWS API STRUCTURES ---
+enum WINDOWCOMPOSITIONATTRIB {
+    WCA_ACCENT_POLICY = 19
+};
+
+enum ACCENT_STATE {
+    ACCENT_DISABLED = 0,
+    ACCENT_ENABLE_GRADIENT = 1,
+    ACCENT_ENABLE_TRANSPARENTGRADIENT = 2,
+    ACCENT_ENABLE_BLURBEHIND = 3,
+    ACCENT_ENABLE_ACRYLICBLURBEHIND = 4
+};
+
+struct ACCENT_POLICY {
+    ACCENT_STATE AccentState;
+    DWORD AccentFlags;
+    DWORD GradientColor;
+    DWORD AnimationId;
+};
+
+struct WINCOMPATTRDATA {
+    WINDOWCOMPOSITIONATTRIB Attribute;
+    PVOID pData;
+    ULONG DataSize;
+};
+
+typedef BOOL(WINAPI* pSetWindowCompositionAttribute)(HWND, WINCOMPATTRDATA*);
+
 // --- GLOBAL VARIABLES ---
 winrt::Windows::Media::Playback::MediaPlayer* g_player = nullptr;
 bool g_isPaused = false; // Tracks the automatic sleep state
@@ -109,6 +137,29 @@ void ToggleNativeTaskbar(bool show) {
     }
 }
 
+// --- THE GLASS TOGGLE HELPER ---
+void SetWindowGlass(HWND hwnd, bool enableGlass) {
+    HMODULE hUser = GetModuleHandleW(L"user32.dll");
+    if (hUser) {
+        pSetWindowCompositionAttribute SetWindowCompositionAttribute =
+            (pSetWindowCompositionAttribute)GetProcAddress(hUser, "SetWindowCompositionAttribute");
+
+        if (SetWindowCompositionAttribute) {
+            ACCENT_POLICY policy;
+            if (enableGlass) {
+                // Apply Pure Glass
+                policy = { ACCENT_ENABLE_TRANSPARENTGRADIENT, 2, 0, 0 };
+            }
+            else {
+                // Restore Solid Background
+                policy = { ACCENT_DISABLED, 0, 0, 0 };
+            }
+            WINCOMPATTRDATA data = { WCA_ACCENT_POLICY, &policy, sizeof(ACCENT_POLICY) };
+            SetWindowCompositionAttribute(hwnd, &data);
+        }
+    }
+}
+
 // --- THE IPC NAMED PIPE SERVER (BACKGROUND THREAD) ---
 void PipeServerThread() {
     while (true) {
@@ -161,6 +212,58 @@ void PipeServerThread() {
                     // Swap the video!
                     g_player->Source(MediaSource::CreateFromUri(Uri(wPath)));
                     g_player->Play();
+                }
+                // ... (Inside your stateless Pipe Server ReadFile block) ...
+
+                else if (message == "MORPH|TASKBAR") {
+                    HWND hwnd = FindWindowW(NULL, L"wallpaper_ui");
+                    if (hwnd) {
+                        // 1. Rip off the borders
+                        LONG_PTR style = GetWindowLongPtr(hwnd, GWL_STYLE);
+                        style &= ~(WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU);
+                        SetWindowLongPtr(hwnd, GWL_STYLE, style);
+
+                        // 2. Add Layered ExStyle for Transparency
+                        LONG_PTR exStyle = GetWindowLongPtr(hwnd, GWL_EXSTYLE);
+                        SetWindowLongPtr(hwnd, GWL_EXSTYLE, exStyle | WS_EX_LAYERED);
+
+                        // 3. Calculate Bottom-Center coordinates
+                        int screenW = GetSystemMetrics(SM_CXSCREEN);
+                        int screenH = GetSystemMetrics(SM_CYSCREEN);
+                        int dockW = 800;
+                        int dockH = 100;
+                        int posX = (screenW - dockW) / 2;
+                        int posY = screenH - dockH - 20;
+
+                        // 4. Teleport, Resize, and force Always-On-Top
+                        SetWindowPos(hwnd, HWND_TOPMOST, posX, posY, dockW, dockH, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+
+                        // 5. Apply the Glass Effect
+                        SetWindowGlass(hwnd, true);
+                    }
+                }
+                else if (message == "MORPH|GALLERY") {
+                    HWND hwnd = FindWindowW(NULL, L"wallpaper_ui");
+                    if (hwnd) {
+                        // 1. Restore the borders and title bar
+                        LONG_PTR style = GetWindowLongPtr(hwnd, GWL_STYLE);
+                        style |= (WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU);
+                        SetWindowLongPtr(hwnd, GWL_STYLE, style);
+
+                        // 2. Calculate Center-Screen coordinates
+                        int screenW = GetSystemMetrics(SM_CXSCREEN);
+                        int screenH = GetSystemMetrics(SM_CYSCREEN);
+                        int galW = 800;
+                        int galH = 600;
+                        int posX = (screenW - galW) / 2;
+                        int posY = (screenH - galH) / 2;
+
+                        // 3. Teleport, Resize, and REMOVE Always-On-Top
+                        SetWindowPos(hwnd, HWND_NOTOPMOST, posX, posY, galW, galH, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+
+                        // 4. Remove the Glass Effect
+                        SetWindowGlass(hwnd, false);
+                    }
                 }
             }
         }
