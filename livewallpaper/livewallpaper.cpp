@@ -10,6 +10,7 @@
 #include <thread>
 #include <string>
 #include <fstream>
+#include <vector>
 
 // --- UNDOCUMENTED WINDOWS API STRUCTURES ---
 enum WINDOWCOMPOSITIONATTRIB {
@@ -160,6 +161,98 @@ void SetWindowGlass(HWND hwnd, bool enableGlass) {
     }
 }
 
+// --- PHASE 2: THE APP RADAR ---
+
+// 1. The Alt-Tab Filter: Ignores invisible and background system processes
+BOOL IsAltTabWindow(HWND hwnd) {
+    if (!IsWindowVisible(hwnd)) return FALSE; // Must be visible
+    if (GetWindowTextLengthW(hwnd) == 0) return FALSE; // Must have a title
+
+    HWND hwndWalk = GetAncestor(hwnd, GA_ROOTOWNER);
+    HWND hwndTry = GetLastActivePopup(hwndWalk);
+    while (hwndTry != hwndWalk) {
+        if (IsWindowVisible(hwndTry)) break;
+        hwndWalk = hwndTry;
+        hwndTry = GetLastActivePopup(hwndWalk);
+    }
+    if (hwndWalk != hwnd) return FALSE;
+
+    // Filter out hidden Tool windows
+    LONG exStyle = GetWindowLong(hwnd, GWL_EXSTYLE);
+    if (exStyle & WS_EX_TOOLWINDOW) return FALSE;
+
+    // Ignore Windows system desktop elements
+    wchar_t className[256];
+    GetClassNameW(hwnd, className, 256);
+    if (wcscmp(className, L"Progman") == 0 ||
+        wcscmp(className, L"WorkerW") == 0 ||
+        wcscmp(className, L"Shell_TrayWnd") == 0 ||
+        wcscmp(className, L"FLUTTER_RUNNER_WIN32_WINDOW") == 0 || // Ignore our own dock!
+        wcscmp(className, L"wallpaper_ui") == 0) {
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
+// 2. Data Structure for the Apps
+struct AppWindow {
+    HWND hwnd;
+    std::wstring title;
+};
+std::vector<AppWindow> g_openApps;
+
+// 3. The Scanner Callback
+BOOL CALLBACK EnumWindowsProc(HWND hwnd, LPARAM lParam) {
+    if (IsAltTabWindow(hwnd)) {
+        wchar_t title[512];
+        GetWindowTextW(hwnd, title, 512);
+        g_openApps.push_back({ hwnd, std::wstring(title) });
+    }
+    return TRUE;
+}
+
+// 4. The JSON Builder
+void ScanAppsAndSaveJson() {
+    g_openApps.clear();
+    EnumWindows(EnumWindowsProc, 0); // Command the OS to scan all windows!
+
+    // Build a simple JSON string array: [{"id": 1234, "title": "Chrome"}, ...]
+    std::string json = "[";
+    for (size_t i = 0; i < g_openApps.size(); ++i) {
+        // Convert Wide text to standard UTF-8 text for Flutter
+        std::wstring wtitle = g_openApps[i].title;
+        int size = WideCharToMultiByte(CP_UTF8, 0, &wtitle[0], -1, NULL, 0, NULL, NULL);
+        std::string title(size, 0);
+        WideCharToMultiByte(CP_UTF8, 0, &wtitle[0], -1, &title[0], size, NULL, NULL);
+        title.pop_back(); // Remove null terminator
+
+        // Clean any quotes in the window title so it doesn't break our JSON format
+        std::string clean_title;
+        for (char c : title) {
+            if (c == '\"') clean_title += "\\\"";
+            else if (c == '\\') clean_title += "\\\\";
+            else clean_title += c;
+        }
+
+        json += "{\"id\": " + std::to_string((uintptr_t)g_openApps[i].hwnd) + ", \"title\": \"" + clean_title + "\"}";
+        if (i < g_openApps.size() - 1) json += ",";
+    }
+    json += "]";
+
+    // Save the list instantly to Documents/radar_apps.json
+    char* userProfile;
+    size_t len;
+    _dupenv_s(&userProfile, &len, "USERPROFILE");
+    if (userProfile) {
+        std::string path = std::string(userProfile) + "\\Documents\\radar_apps.json";
+        std::ofstream outFile(path);
+        outFile << json;
+        outFile.close();
+        free(userProfile);
+    }
+}
+
 // --- THE IPC NAMED PIPE SERVER (BACKGROUND THREAD) ---
 void PipeServerThread() {
     while (true) {
@@ -264,6 +357,10 @@ void PipeServerThread() {
                         // 4. Remove the Glass Effect
                         SetWindowGlass(hwnd, false);
                     }
+                }
+                else if (message == "GET_APPS") {
+                    // Triggers the OS scan and dumps the JSON file
+                    ScanAppsAndSaveJson();
                 }
             }
         }

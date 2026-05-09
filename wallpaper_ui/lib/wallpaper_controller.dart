@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:convert';
 
 class WallpaperController {
   static Future<void> sendCommand(String command) async {
@@ -50,5 +51,46 @@ class WallpaperController {
     } catch (e) {
       print('Failed to save config: $e');
     }
+  }
+  
+  static Future<List<AppWindow>> getOpenApps() async {
+    try {
+      // 1. Tell C++ to scan the OS and write the file
+      await sendCommand('GET_APPS');
+
+      // 2. Give C++ a tiny 50ms window to finish writing to the SSD
+      await Future.delayed(const Duration(milliseconds: 50));
+
+      // 3. Find the file
+      Map<String, String> envVars = Platform.environment;
+      String? userProfile = envVars['USERPROFILE'];
+      if (userProfile == null) return [];
+
+      String radarPath = '$userProfile\\Documents\\radar_apps.json';
+      File radarFile = File(radarPath);
+
+      // 4. If the file exists, read it and parse the JSON!
+      if (await radarFile.exists()) {
+        String jsonString = await radarFile.readAsString();
+        List<dynamic> jsonList = jsonDecode(jsonString);
+        return jsonList.map((json) => AppWindow.fromJson(json)).toList();
+      }
+    } catch (e) {
+      print('Radar Error: $e');
+    }
+    return [];
+  }
+}
+class AppWindow {
+  final int id;
+  final String title;
+
+  AppWindow({required this.id, required this.title});
+
+  factory AppWindow.fromJson(Map<String, dynamic> json) {
+    return AppWindow(
+      id: json['id'],
+      title: json['title'],
+    );
   }
 }

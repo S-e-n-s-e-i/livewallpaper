@@ -58,7 +58,7 @@ class _DashboardScreenState extends State<DashboardScreen> with WindowListener {
 
   // --- THE SHAPE-SHIFTER STATE ---
   bool _isDockMode = false;
-
+  List<AppWindow> _openApps = [];
   @override
   void initState() {
     super.initState();
@@ -72,23 +72,31 @@ class _DashboardScreenState extends State<DashboardScreen> with WindowListener {
     super.dispose();
   }
 
-  // --- THE MORPH TOGGLE ---
   void _toggleMorph() async {
     setState(() {
       _isDockMode = !_isDockMode;
     });
 
     if (_isDockMode) {
-      // Hide native taskbar and shrink our window to a glass dock
       await WallpaperController.sendCommand('DOCK|ENABLE');
       await WallpaperController.sendCommand('MORPH|TASKBAR');
+      
+      // NEW: FIRE THE RADAR!
+      final apps = await WallpaperController.getOpenApps();
+      setState(() {
+        _openApps = apps;
+      });
+
     } else {
-      // Restore native taskbar and grow our window back to a gallery
       await WallpaperController.sendCommand('MORPH|GALLERY');
       await WallpaperController.sendCommand('DOCK|DISABLE');
+      
+      // Clear the radar when going back to gallery mode
+      setState(() {
+        _openApps = [];
+      });
     }
   }
-
   // --- THE STEALTH MODE INTERCEPTOR ---
   @override
   void onWindowClose() async {
@@ -150,13 +158,14 @@ class _DashboardScreenState extends State<DashboardScreen> with WindowListener {
     );
   }
 
-  // --- UI STATE A: THE DOCK ---
+  // --- UI STATE A: THE DOCK (WITH RADAR) ---
   Widget _buildDockUI() {
     return Center(
       child: Container(
         height: 80,
+        padding: const EdgeInsets.symmetric(horizontal: 20),
         decoration: BoxDecoration(
-          color: Colors.white.withOpacity(0.1), // Subtle tint over the pure glass
+          color: Colors.white.withOpacity(0.1), 
           borderRadius: BorderRadius.circular(20),
           border: Border.all(color: Colors.white.withOpacity(0.2)),
         ),
@@ -164,6 +173,7 @@ class _DashboardScreenState extends State<DashboardScreen> with WindowListener {
           mainAxisSize: MainAxisSize.min,
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
+            // 1. The Media Controls
             IconButton(
               icon: const Icon(Icons.play_arrow, color: Colors.white, size: 30),
               onPressed: () => WallpaperController.sendCommand('PLAY'),
@@ -172,8 +182,38 @@ class _DashboardScreenState extends State<DashboardScreen> with WindowListener {
               icon: const Icon(Icons.pause, color: Colors.white, size: 30),
               onPressed: () => WallpaperController.sendCommand('PAUSE'),
             ),
+            
             const VerticalDivider(color: Colors.white24, indent: 20, endIndent: 20),
-            // The Button that transforms it back!
+            
+            // 2. THE APP RADAR
+            // If empty, show a loader. Otherwise, map the apps!
+            if (_openApps.isEmpty)
+              const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 20),
+                child: SizedBox(width: 24, height: 24, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white54)),
+              )
+            else
+              ..._openApps.map((app) => Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                child: Tooltip(
+                  message: app.title, // Hover to see the app name!
+                  child: Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      color: Colors.white24, // Temporary placeholder box
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: const Center(
+                      child: Icon(Icons.window, color: Colors.white, size: 20), // Temporary placeholder icon
+                    ),
+                  ),
+                ),
+              )).toList(),
+
+            const VerticalDivider(color: Colors.white24, indent: 20, endIndent: 20),
+
+            // 3. The Expand Button
             IconButton(
               icon: const Icon(Icons.open_in_full, color: Colors.blueAccent, size: 30),
               tooltip: 'Expand to Gallery',
