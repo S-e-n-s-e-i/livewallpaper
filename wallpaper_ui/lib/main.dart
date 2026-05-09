@@ -165,15 +165,16 @@ class _DashboardScreenState extends State<DashboardScreen> with WindowListener {
         height: 80,
         padding: const EdgeInsets.symmetric(horizontal: 20),
         decoration: BoxDecoration(
-          color: Colors.white.withOpacity(0.1), 
+          color: Colors.white.withValues(alpha: 0.10),
           borderRadius: BorderRadius.circular(20),
-          border: Border.all(color: Colors.white.withOpacity(0.2)),
+          border: Border.all(
+            color: Colors.white.withValues(alpha: 0.20),
+          ),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            // 1. The Media Controls
             IconButton(
               icon: const Icon(Icons.play_arrow, color: Colors.white, size: 30),
               onPressed: () => WallpaperController.sendCommand('PLAY'),
@@ -182,45 +183,67 @@ class _DashboardScreenState extends State<DashboardScreen> with WindowListener {
               icon: const Icon(Icons.pause, color: Colors.white, size: 30),
               onPressed: () => WallpaperController.sendCommand('PAUSE'),
             ),
-            
-            const VerticalDivider(color: Colors.white24, indent: 20, endIndent: 20),
-            
-            // 2. THE APP RADAR
-            // If empty, show a loader. Otherwise, map the apps!
+            const VerticalDivider(
+              color: Colors.white24,
+              indent: 20,
+              endIndent: 20,
+            ),
             if (_openApps.isEmpty)
               const Padding(
                 padding: EdgeInsets.symmetric(horizontal: 20),
-                child: SizedBox(width: 24, height: 24, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white54)),
+                child: SizedBox(
+                  width: 24,
+                  height: 24,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: Colors.white54,
+                  ),
+                ),
               )
             else
-              ..._openApps.map((app) => Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                child: Tooltip(
-                 message: app.title,// Hover to see the app name!
-                  child: Container(
-                  width: 44,
-                  height: 44,
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(10),
-                    // Optional: add a subtle hover effect or background
+              ..._openApps.map(
+                (app) => Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  child: Tooltip(
+                    message: app.cleanTitle,
+                    preferBelow: false,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 44,
+                          height: 44,
+                          alignment: Alignment.center,
+                          child: app.iconPath.isNotEmpty
+                            ? Image.file(
+                                File(app.iconPath),
+                                width: 32,
+                                height: 32,
+                                key: ValueKey(app.iconPath),
+                                errorBuilder: (context, error, stackTrace) =>
+                                    const Icon(Icons.window, color: Colors.white),
+                              )
+                            : const Icon(Icons.window, color: Colors.white),
+                        ),
+                        const SizedBox(height: 4),
+                        Container(
+                          width: 3,
+                          height: 3,
+                          decoration: BoxDecoration(
+                            color: Colors.blueAccent.withValues(alpha: 0.8),
+                            borderRadius: BorderRadius.circular(2),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                  child: app.iconPath.isNotEmpty 
-                    ? Image.file(
-                        File(app.iconPath),
-                        width: 32,
-                        height: 32,
-                        // This ensures Flutter doesn't keep old icons in memory
-                        key: ValueKey(app.iconPath), 
-                        errorBuilder: (context, error, stackTrace) => const Icon(Icons.window, color: Colors.white),
-                      )
-                    : const Icon(Icons.window, color: Colors.white),
                 ),
-                ),
-              )).toList(),
-
-            const VerticalDivider(color: Colors.white24, indent: 20, endIndent: 20),
-
-            // 3. The Expand Button
+              ),
+            const VerticalDivider(
+              color: Colors.white24,
+              indent: 20,
+              endIndent: 20,
+            ),
             IconButton(
               icon: const Icon(Icons.open_in_full, color: Colors.blueAccent, size: 30),
               tooltip: 'Expand to Gallery',

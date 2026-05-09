@@ -84,15 +84,27 @@ class WallpaperController {
 class AppWindow {
   final int id;
   final String title;
-  final String iconPath; // NEW
+  final String cleanTitle; // NEW: The pretty name!
+  final String iconPath; 
 
-  AppWindow({required this.id, required this.title, required this.iconPath});
+  AppWindow({required this.id, required this.title, required this.cleanTitle, required this.iconPath});
 
   factory AppWindow.fromJson(Map<String, dynamic> json) {
+    String rawTitle = json['title'];
+    String prettyTitle = rawTitle;
+
+    // Split the string by " - " and grab the very last part (usually the App Name)
+    if (rawTitle.contains(' - ')) {
+      prettyTitle = rawTitle.split(' - ').last.trim();
+    } else if (rawTitle.contains(' | ')) {
+      prettyTitle = rawTitle.split(' | ').last.trim();
+    }
+
     return AppWindow(
       id: json['id'],
-      title: json['title'],
-      iconPath: json['iconPath'] ?? '', // NEW
+      title: rawTitle,
+      cleanTitle: prettyTitle, // Save the cleaned up version
+      iconPath: json['iconPath'] ?? '',
     );
   }
 }
