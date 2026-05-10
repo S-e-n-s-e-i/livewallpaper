@@ -57,13 +57,11 @@ class WallpaperController {
   // --- UPGRADED: Now returns a Map containing both Fullscreen State and the App List ---
   static Future<Map<String, dynamic>> getRadarData() async {
     try {
-      // 1. Tell C++ to scan the OS and write the file
-      await sendCommand('GET_APPS');
+      // --- MASSIVE OPTIMIZATION ---
+      // We NO LONGER send 'GET_APPS' via PowerShell!
+      // C++ is now updating this file automatically in the background. 
+      // We just passively read it.
 
-      // 2. Give C++ a tiny 50ms window to finish writing to the SSD
-      await Future.delayed(const Duration(milliseconds: 50));
-
-      // 3. Find the file
       Map<String, String> envVars = Platform.environment;
       String? userProfile = envVars['USERPROFILE'];
       if (userProfile == null) return {'isFullscreen': false, 'apps': <AppWindow>[]};
@@ -71,11 +69,8 @@ class WallpaperController {
       String radarPath = '$userProfile\\Documents\\radar_apps.json';
       File radarFile = File(radarPath);
 
-      // 4. If the file exists, read it and parse the new JSON Map!
       if (await radarFile.exists()) {
         String jsonString = await radarFile.readAsString();
-        
-        // Decode as a Map instead of a List
         Map<String, dynamic> decoded = jsonDecode(jsonString); 
         
         bool isFs = decoded['isFullscreen'] ?? false;
@@ -88,10 +83,8 @@ class WallpaperController {
     } catch (e) {
       print('Radar Error: $e');
     }
-    // Safe fallback if something goes wrong
     return {'isFullscreen': false, 'apps': <AppWindow>[]}; 
-  }
-}
+  }}
 
 class AppWindow {
   final int id;

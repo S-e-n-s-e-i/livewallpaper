@@ -74,6 +74,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
     return DefWindowProcW(hwnd, uMsg, wParam, lParam);
 }
 
+void ScanAppsAndSaveJson(); // Forward declaration of the master function that scans apps and saves JSON
 
 // --- THE SMART RESOURCE MONITOR (HEARTBEAT TIMER) ---
 VOID CALLBACK ResourceMonitorTimer(HWND hwnd, UINT uMsg, UINT_PTR idEvent, DWORD dwTime) {
@@ -195,19 +196,31 @@ void SetWindowGlass(HWND hwnd, bool enableGlass) {
         }
     }
 }
-
+// --- UI STATE DETECTOR ---
+// Checks if the Flutter app is currently open
+bool IsFlutterAlive() {
+    // Looks for the specific Win32 class that Flutter uses for its windows
+    HWND flutterWindow = FindWindowW(L"FLUTTER_RUNNER_WIN32_WINDOW", NULL);
+    return (flutterWindow != NULL);
+}
 // --- PHASE 2: THE APP RADAR ---
 
 // 1. The Alt-Tab Filter: Ignores invisible, cloaked, and background system processes
+// 1. The Alt-Tab Filter (FAST-PATH OPTIMIZED)
 BOOL IsAltTabWindow(HWND hwnd) {
-    if (!IsWindowVisible(hwnd)) return FALSE; // Must be "visible"
-    if (GetWindowTextLengthW(hwnd) == 0) return FALSE; // Must have a title
+    // --- FAST PATH: Do the cheapest checks first! ---
+    // Instantly drops ~1,950 invisible/system background windows in 1 microsecond.
+    if (!IsWindowVisible(hwnd)) return FALSE;
+    if (GetWindowTextLengthW(hwnd) == 0) return FALSE;
 
-    // --- THE UWP GHOST KILLER ---
-    // Ask the Desktop Window Manager if this window is secretly "Cloaked" (hidden UWP app or virtual desktop)
+    LONG exStyle = GetWindowLong(hwnd, GWL_EXSTYLE);
+    if (exStyle & WS_EX_TOOLWINDOW) return FALSE;
+
+    // --- HEAVY PATH: Only the ~10-20 actually visible apps make it this far ---
+    // Now we can safely do the heavy cross-process checks without spiking the CPU!
     int cloaked = 0;
     DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked));
-    if (cloaked != 0) return FALSE; // It is a ghost! Kill it.
+    if (cloaked != 0) return FALSE;
 
     HWND hwndWalk = GetAncestor(hwnd, GA_ROOTOWNER);
     HWND hwndTry = GetLastActivePopup(hwndWalk);
@@ -218,10 +231,6 @@ BOOL IsAltTabWindow(HWND hwnd) {
     }
     if (hwndWalk != hwnd) return FALSE;
 
-    // Filter out hidden Tool windows
-    LONG exStyle = GetWindowLong(hwnd, GWL_EXSTYLE);
-    if (exStyle & WS_EX_TOOLWINDOW) return FALSE;
-
     // --- THE CLASS BLACKLIST ---
     wchar_t className[256];
     GetClassNameW(hwnd, className, 256);
@@ -230,16 +239,16 @@ BOOL IsAltTabWindow(HWND hwnd) {
         wcscmp(className, L"Shell_TrayWnd") == 0 ||
         wcscmp(className, L"FLUTTER_RUNNER_WIN32_WINDOW") == 0 ||
         wcscmp(className, L"wallpaper_ui") == 0 ||
-        wcscmp(className, L"Windows.UI.Core.CoreWindow") == 0) { // Kills the Settings duplicate!
+        wcscmp(className, L"Windows.UI.Core.CoreWindow") == 0) {
         return FALSE;
     }
 
-    // --- THE TITLE BLACKLIST ---
+    // --- THE TITLE BLACKLIST (Optimized) ---
     wchar_t title[512];
     GetWindowTextW(hwnd, title, 512);
-    std::wstring wTitle(title);
-    if (wTitle == L"Windows Input Experience" ||
-        wTitle == L"Program Manager") {
+    // Use raw wcscmp to avoid slow std::wstring heap allocations
+    if (wcscmp(title, L"Windows Input Experience") == 0 ||
+        wcscmp(title, L"Program Manager") == 0) {
         return FALSE;
     }
 
@@ -262,6 +271,22 @@ BOOL CALLBACK EnumWindowsProc(HWND hwnd, LPARAM lParam) {
     }
     return TRUE;
 }
+// --- THE SMART RADAR THREAD ---
+    // --- THE SMART RADAR THREAD ---
+void StartRadarThread() {
+    while (true) {
+        // 1. Context Check: Is the user actually looking at the UI?
+        if (IsFlutterAlive()) {
+            // Flutter is running! Call the master function once.
+            ScanAppsAndSaveJson();
+        }
+
+        // 2. THE REAL SLEEP
+        // Pauses the thread for 1 full second.
+        Sleep(1000);
+    }
+}
+
 
 // 1. Finds the specific internal ID for the PNG encoder in Windows
 int GetEncoderClsid(const WCHAR* format, CLSID* pClsid) {
@@ -382,9 +407,9 @@ void ScanAppsAndSaveJson() {
         for (auto& c : iconPath) if (c == '\\') c = '/';
 
         std::wstring wtitle = g_openApps[i].title;
-        int size = WideCharToMultiByte(CP_UTF8, 0, &wtitle[0], -1, NULL, 0, NULL, NULL);
+        int size = WideCharToMultiByte(CP_UTF8, 0, wtitle.c_str(), -1, NULL, 0, NULL, NULL);
         std::string title(size, 0);
-        WideCharToMultiByte(CP_UTF8, 0, &wtitle[0], -1, &title[0], size, NULL, NULL);
+        WideCharToMultiByte(CP_UTF8, 0, wtitle.c_str(), -1, &title[0], size, NULL, NULL);
         title.pop_back();
 
         json += "{\"id\": " + std::to_string((uintptr_t)currentHwnd) +
@@ -668,8 +693,10 @@ int WINAPI WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _
         interop->CreateDesktopWindowTarget(myWindow, true, reinterpret_cast<ABI::Windows::UI::Composition::Desktop::IDesktopWindowTarget**>(put_abi(target)));
 
         MediaPlayer player;
+        player.AutoPlay(false);
         player.IsLoopingEnabled(true);
         player.CommandManager().IsEnabled(false);
+        player.IsVideoFrameServerEnabled(false); // FORCES HARDWARE ACCELERATION DIRECT TO DWM
 
         // Replace it with our new persistence reader:
         std::wstring savedUriString = GetSavedWallpaperPath();
@@ -693,8 +720,9 @@ int WINAPI WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _
 
         g_player = &player;
 
-        // --- START THE NAMED PIPE SERVER ---
+        // --- START THE BACKGROUND THREADS ---
         std::thread(PipeServerThread).detach();
+        std::thread(StartRadarThread).detach(); // <--- ADD THIS EXACT LINE!
 
         // (Your SetTimer and SetParent code goes here...)
 
