@@ -11,7 +11,6 @@
 #include <string>
 #include <fstream>
 #include <shellapi.h>
-#include <set>
 #include <dwmapi.h>
 #pragma comment(lib, "dwmapi.lib")// for removing unwanted icons from taskbar
 #pragma comment(lib, "shell32.lib")
@@ -21,6 +20,25 @@
 #pragma comment(lib, "gdiplus.lib")
 using namespace Gdiplus;
 ULONG_PTR gdiplusToken;
+
+#include <atomic>
+#include <mutex>
+#include <unordered_set>
+
+HWINEVENTHOOK g_hookForeground = nullptr;
+HWINEVENTHOOK g_hookShowHide = nullptr;
+HWINEVENTHOOK g_hookDestroy = nullptr;
+HWINEVENTHOOK g_hookNameChange = nullptr;
+
+std::atomic<bool> g_scanPending = false;
+std::atomic<bool> g_shutdownRadar = false;
+
+HANDLE g_scanEvent = nullptr;
+HANDLE g_scanThread = nullptr;
+
+std::mutex g_scanMutex;
+
+CLSID g_pngClsid;
 
 
 // --- UNDOCUMENTED WINDOWS API STRUCTURES ---
@@ -53,8 +71,11 @@ typedef BOOL(WINAPI* pSetWindowCompositionAttribute)(HWND, WINCOMPATTRDATA*);
 
 // --- GLOBAL VARIABLES ---
 winrt::Windows::Media::Playback::MediaPlayer* g_player = nullptr;
-bool g_isPaused = false; // Tracks the automatic sleep state
-bool g_isManuallyPaused = false; // Tracks the Flutter override lock!
+std::atomic<bool> g_isPaused{ false };
+std::atomic<bool> g_isManuallyPaused{ false };
+
+std::string g_baseDir;   // will hold "C:\Users\YourName\Documents"
+std::string g_iconDir;   // will hold "C:\Users\YourName\Documents\RadarIcons"
 
 
 using namespace winrt;
@@ -62,6 +83,8 @@ using namespace Windows::Foundation;
 using namespace Windows::Media::Core;
 using namespace Windows::Media::Playback;
 using namespace Windows::UI::Composition;
+
+void RequestRadarScan();
 
 LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
     switch (uMsg) {
@@ -203,6 +226,45 @@ bool IsFlutterAlive() {
     HWND flutterWindow = FindWindowW(L"FLUTTER_RUNNER_WIN32_WINDOW", NULL);
     return (flutterWindow != NULL);
 }
+
+void CALLBACK WinEventProc(
+    HWINEVENTHOOK hWinEventHook,
+    DWORD event,
+    HWND hwnd,
+    LONG idObject,
+    LONG idChild,
+    DWORD dwEventThread,
+    DWORD dwmsEventTime
+) {
+    // We only care about top-level window/object changes
+    if (idObject != OBJID_WINDOW || hwnd == nullptr) {
+        return;
+    }
+
+    // Optional: ignore our own wallpaper and Flutter UI windows
+    wchar_t className[256] = {};
+    GetClassNameW(hwnd, className, 256);
+
+    if (wcscmp(className, L"FLUTTER_RUNNER_WIN32_WINDOW") == 0 ||
+        wcscmp(className, L"wallpaper_ui") == 0 ||
+        wcscmp(className, L"ModernVideoWallpaperClass") == 0) {
+        return;
+    }
+
+    switch (event) {
+    case EVENT_SYSTEM_FOREGROUND:
+    case EVENT_OBJECT_SHOW:
+    case EVENT_OBJECT_HIDE:
+    case EVENT_OBJECT_DESTROY:
+    case EVENT_OBJECT_NAMECHANGE:
+    case EVENT_SYSTEM_MINIMIZEEND:
+    case EVENT_SYSTEM_MINIMIZESTART:
+        RequestRadarScan();
+        break;
+    default:
+        break;
+    }
+}
 // --- PHASE 2: THE APP RADAR ---
 
 // 1. The Alt-Tab Filter: Ignores invisible, cloaked, and background system processes
@@ -271,22 +333,39 @@ BOOL CALLBACK EnumWindowsProc(HWND hwnd, LPARAM lParam) {
     }
     return TRUE;
 }
-// --- THE SMART RADAR THREAD ---
-    // --- THE SMART RADAR THREAD ---
-void StartRadarThread() {
-    while (true) {
-        // 1. Context Check: Is the user actually looking at the UI?
-        if (IsFlutterAlive()) {
-            // Flutter is running! Call the master function once.
-            ScanAppsAndSaveJson();
+
+DWORD WINAPI RadarWorkerThread(LPVOID) {
+    while (!g_shutdownRadar.load()) {
+        DWORD waitResult = WaitForSingleObject(g_scanEvent, INFINITE);
+        if (waitResult != WAIT_OBJECT_0) {
+            continue;
         }
 
-        // 2. THE REAL SLEEP
-        // Pauses the thread for 1 full second.
-        Sleep(1000);
+        if (g_shutdownRadar.load()) {
+            break;
+        }
+
+        // Debounce burst events
+        Sleep(200);
+
+        // Clear pending state before scan
+        g_scanPending.store(false);
+
+        if (IsFlutterAlive()) {
+            std::lock_guard<std::mutex> lock(g_scanMutex);
+            ScanAppsAndSaveJson();
+        }
     }
+
+    return 0;
 }
 
+void RequestRadarScan() {
+    bool expected = false;
+    if (g_scanPending.compare_exchange_strong(expected, true)) {
+        SetEvent(g_scanEvent);
+    }
+}
 
 // 1. Finds the specific internal ID for the PNG encoder in Windows
 int GetEncoderClsid(const WCHAR* format, CLSID* pClsid) {
@@ -310,7 +389,7 @@ int GetEncoderClsid(const WCHAR* format, CLSID* pClsid) {
 }
 
 // 2. Grabs an HICON from a window and saves it as a PNG file
-std::string SaveIconAsPng(HWND hwnd, std::string folderPath) {
+std::string SaveIconAsPng(HWND hwnd, const std::string& folderPath) {
     // Try to get the Large icon, then Small icon, then Class icon
     HICON hIcon = (HICON)SendMessageW(hwnd, WM_GETICON, ICON_BIG, 0);
     if (!hIcon) hIcon = (HICON)SendMessageW(hwnd, WM_GETICON, ICON_SMALL, 0);
@@ -320,8 +399,8 @@ std::string SaveIconAsPng(HWND hwnd, std::string folderPath) {
 
     // Convert HICON to GDI+ Bitmap
     Bitmap bitmap(hIcon);
-    CLSID pngClsid;
-    GetEncoderClsid(L"image/png", &pngClsid);
+    // Delete the two lines above, and change the Save call to:
+    //Status status = bitmap.Save(wPath.c_str(), &g_pngClsid, NULL);
 
     std::string filePath = folderPath + "\\" + std::to_string((uintptr_t)hwnd) + ".png";
 
@@ -330,14 +409,13 @@ std::string SaveIconAsPng(HWND hwnd, std::string folderPath) {
     std::wstring wPath(size_needed, 0);
     MultiByteToWideChar(CP_UTF8, 0, &filePath[0], (int)filePath.size(), &wPath[0], size_needed);
 
-    Status status = bitmap.Save(wPath.c_str(), &pngClsid, NULL);
+    Status status = bitmap.Save(wPath.c_str(), &g_pngClsid, NULL);
     return (status == Ok) ? filePath : "";
 }
 
 // 4. The JSON Builder
 // Global caches to prevent unnecessary CPU/Disk usage
-std::set<HWND> g_cachedIcons;
-size_t g_lastAppCount = 0;
+std::unordered_set<HWND> g_cachedIcons; size_t g_lastAppCount = 0;
 std::string g_lastJson = "";
 
 // --- FULLSCREEN DETECTOR ---
@@ -378,28 +456,33 @@ void ScanAppsAndSaveJson() {
     g_openApps.clear();
     EnumWindows(EnumWindowsProc, 0);
 
+    // Build a quick lookup of what's currently open
+    std::unordered_set<HWND> currentHwnds;
+    for (auto& app : g_openApps) {
+        currentHwnds.insert(app.hwnd);
+    }
+
+    // Remove icons for apps that are no longer open
+    for (auto it = g_cachedIcons.begin(); it != g_cachedIcons.end(); ) {
+        if (currentHwnds.find(*it) == currentHwnds.end())
+            it = g_cachedIcons.erase(it);  // gone, clean it up
+        else
+            ++it;
+    }
+
     // OPTIMIZATION 1: If the exact same number of apps are open, and the JSON hasn't changed, do nothing!
     // (This stops the SSD from being overwritten every 1.5 seconds)
     bool layoutChanged = (g_openApps.size() != g_lastAppCount);
-    g_lastAppCount = g_openApps.size();
-
-    char* userProfile;
-    size_t len;
-    _dupenv_s(&userProfile, &len, "USERPROFILE");
-    if (!userProfile) return;
-
-    std::string baseDir = std::string(userProfile) + "\\Documents";
-    std::string iconDir = baseDir + "\\RadarIcons";
-    CreateDirectoryA(iconDir.c_str(), NULL);
+    g_lastAppCount = g_openApps.size();  
 
     std::string json = "[";
     for (size_t i = 0; i < g_openApps.size(); ++i) {
         HWND currentHwnd = g_openApps[i].hwnd;
-        std::string iconPath = iconDir + "\\" + std::to_string((uintptr_t)currentHwnd) + ".png";
+        std::string iconPath = g_iconDir + "\\" + std::to_string((uintptr_t)currentHwnd) + ".png";
 
         // OPTIMIZATION 2: Only encode and save the PNG if we have NEVER seen this window before!
         if (g_cachedIcons.find(currentHwnd) == g_cachedIcons.end()) {
-            SaveIconAsPng(currentHwnd, iconDir);
+            SaveIconAsPng(currentHwnd, g_iconDir);
             g_cachedIcons.insert(currentHwnd); // Remember it so we never encode it again
             layoutChanged = true; // Force a JSON update so Flutter knows about the new icon
         }
@@ -427,14 +510,12 @@ void ScanAppsAndSaveJson() {
 
     // OPTIMIZATION 3: Only write to the physical SSD if the data actually changed!
     if (layoutChanged || finalJson != g_lastJson) {
-        std::string path = baseDir + "\\radar_apps.json";
+        std::string path = g_baseDir + "\\radar_apps.json";
         std::ofstream outFile(path);
         outFile << finalJson; // Write the new wrapped JSON
         outFile.close();
         g_lastJson = finalJson;
     }
-
-    free(userProfile);
 }
 
 // --- THE IPC NAMED PIPE SERVER (BACKGROUND THREAD) ---
@@ -448,7 +529,10 @@ void PipeServerThread() {
             PIPE_UNLIMITED_INSTANCES,
             1024, 1024, 0, NULL);
 
-        if (hPipe == INVALID_HANDLE_VALUE) continue;
+        if (hPipe == INVALID_HANDLE_VALUE) {
+            Sleep(100);  // wait 1/10th of a second, then try again
+            continue;
+        }
 
         // 2. Wait indefinitely for Flutter to connect
         if (ConnectNamedPipe(hPipe, NULL) != FALSE || GetLastError() == ERROR_PIPE_CONNECTED) {
@@ -591,9 +675,9 @@ void PipeServerThread() {
                     keybd_event(VK_LWIN, 0, KEYEVENTF_KEYUP, 0);
                     }
                 else if (message == "GET_APPS") {
-                    // Triggers the OS scan and dumps the JSON file
-                    ScanAppsAndSaveJson();
-                }
+                        std::lock_guard<std::mutex> lock(g_scanMutex);  // add this line
+                        ScanAppsAndSaveJson();
+                    }
             }
         }
 
@@ -635,8 +719,107 @@ std::wstring GetSavedWallpaperPath() {
     return L"file:///C:/Users/maala/Downloads/wallpapers/batman.mp4";
 }
 
+bool StartEventDrivenRadar() {
+    g_scanEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (!g_scanEvent) {
+        return false;
+    }
+
+    g_scanThread = CreateThread(nullptr, 0, RadarWorkerThread, nullptr, 0, nullptr);
+    if (!g_scanThread) {
+        CloseHandle(g_scanEvent);
+        g_scanEvent = nullptr;
+        return false;
+    }
+
+    g_hookForeground = SetWinEventHook(
+        EVENT_SYSTEM_FOREGROUND,
+        EVENT_SYSTEM_FOREGROUND,
+        nullptr,
+        WinEventProc,
+        0, 0,
+        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS
+    );
+
+    g_hookShowHide = SetWinEventHook(
+        EVENT_OBJECT_SHOW,
+        EVENT_OBJECT_HIDE,
+        nullptr,
+        WinEventProc,
+        0, 0,
+        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS
+    );
+
+    g_hookDestroy = SetWinEventHook(
+        EVENT_OBJECT_DESTROY,
+        EVENT_OBJECT_DESTROY,
+        nullptr,
+        WinEventProc,
+        0, 0,
+        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS
+    );
+
+    g_hookNameChange = SetWinEventHook(
+        EVENT_OBJECT_NAMECHANGE,
+        EVENT_OBJECT_NAMECHANGE,
+        nullptr,
+        WinEventProc,
+        0, 0,
+        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS
+    );
+
+    // Initial scan once
+    RequestRadarScan();
+
+    return g_hookForeground && g_hookShowHide && g_hookDestroy && g_hookNameChange;
+}
+
+void StopEventDrivenRadar() {
+    g_shutdownRadar.store(true);
+
+    if (g_scanEvent) {
+        SetEvent(g_scanEvent);
+    }
+
+    if (g_hookForeground) {
+        UnhookWinEvent(g_hookForeground);
+        g_hookForeground = nullptr;
+    }
+    if (g_hookShowHide) {
+        UnhookWinEvent(g_hookShowHide);
+        g_hookShowHide = nullptr;
+    }
+    if (g_hookDestroy) {
+        UnhookWinEvent(g_hookDestroy);
+        g_hookDestroy = nullptr;
+    }
+    if (g_hookNameChange) {
+        UnhookWinEvent(g_hookNameChange);
+        g_hookNameChange = nullptr;
+    }
+
+    if (g_scanThread) {
+        WaitForSingleObject(g_scanThread, INFINITE);
+        CloseHandle(g_scanThread);
+        g_scanThread = nullptr;
+    }
+
+    if (g_scanEvent) {
+        CloseHandle(g_scanEvent);
+        g_scanEvent = nullptr;
+    }
+}
+
 int WINAPI WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPSTR lpCmdLine, _In_ int nCmdShow) {
     try {
+        char* userProfile;
+        size_t len;
+        _dupenv_s(&userProfile, &len, "USERPROFILE");
+        g_baseDir = std::string(userProfile) + "\\Documents";
+        g_iconDir = g_baseDir + "\\RadarIcons";
+        CreateDirectoryA(g_iconDir.c_str(), NULL);  // create the folder just once
+        free(userProfile);
+
         // 1. Force raw physical pixels (DPI Bypass)
         HMODULE hUser32 = LoadLibraryW(L"user32.dll");
         if (hUser32) {
@@ -651,6 +834,7 @@ int WINAPI WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _
 
         GdiplusStartupInput gdiplusStartupInput;
         GdiplusStartup(&gdiplusToken, &gdiplusStartupInput, NULL);
+        GetEncoderClsid(L"image/png", &g_pngClsid);
 
         init_apartment(apartment_type::single_threaded);
 
@@ -722,7 +906,9 @@ int WINAPI WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _
 
         // --- START THE BACKGROUND THREADS ---
         std::thread(PipeServerThread).detach();
-        std::thread(StartRadarThread).detach(); // <--- ADD THIS EXACT LINE!
+        if (!StartEventDrivenRadar()) {
+            MessageBoxW(NULL, L"Failed to start event-driven radar", L"Error", MB_ICONERROR);
+        }
 
         // (Your SetTimer and SetParent code goes here...)
 
@@ -732,7 +918,7 @@ int WINAPI WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _
         // 4. The Z-Order Injection (SetParent, SetWindowPos, etc...)
 
         // --- ACTIVATE SMART RESOURCE MONITOR ---
-        g_player = &player; // Give the global pointer access to our video player
+       // g_player = &player; // Give the global pointer access to our video player
 
    
         // 4. The Z-Order Injection
@@ -758,6 +944,8 @@ int WINAPI WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _
 
     // --- CLEANUP BEFORE EXIT ---
     ToggleNativeTaskbar(true); // Always restore the taskbar when closing!
+
+    StopEventDrivenRadar();
 
     return 0;
 }
