@@ -627,7 +627,7 @@ void PipeServerThread() {
                         // 3. Calculate Bottom-Center coordinates
                         int screenW = GetSystemMetrics(SM_CXSCREEN);
                         int screenH = GetSystemMetrics(SM_CYSCREEN);
-                        int dockW = 800;
+                        int dockW = 1000;
                         int dockH = 100;
                         int posX = (screenW - dockW) / 2;
                         int posY = screenH - dockH - 20;
